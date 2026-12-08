@@ -5,7 +5,7 @@ members = ["app"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-license = "LicenseRef-Private"
+license = "GPL-3.0-or-later"
 
 [profile.release]
 opt-level = 3
