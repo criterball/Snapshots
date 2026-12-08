@@ -1,0 +1,7 @@
+/target
+/dist
+/scripts/mingw-shim
+/keys
+/android/dex
+/android/res-compiled
+*.log

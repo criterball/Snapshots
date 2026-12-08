@@ -1,0 +1,145 @@
+//! File-operation self-test (Android): works only inside Pictures/SnapshotsTest and
+//! Pictures/SnapshotsTest2, which it cleans up afterwards. Runs the same calls the buttons use
+//! (plat::move_file / copy_file / rotate / delete, ops::free_path) and checks each result both on
+//! disk and in MediaStore. Started with `--selftest fileops`; the report goes to shots/fileops.txt.
+
+use crate::media::Item;
+use crate::{ops, plat};
+use std::path::Path;
+
+const DIR: &str = "/storage/emulated/0/Pictures/SnapshotsTest";
+const DIR2: &str = "/storage/emulated/0/Pictures/SnapshotsTest2";
+
+struct Report {
+    lines: Vec<String>,
+    failed: usize,
+}
+
+impl Report {
+    fn check(&mut self, what: &str, ok: bool, detail: String) {
+        if !ok {
+            self.failed += 1;
+        }
+        self.lines.push(format!("{} {what}{}", if ok { "PASS" } else { "FAIL" }, if detail.is_empty() { String::new() } else { format!(" ({detail})") }));
+    }
+}
+
+fn lib() -> Vec<Item> {
+    plat::scan().unwrap_or_default()
+}
+
+fn find<'a>(l: &'a [Item], path: &str) -> Option<&'a Item> {
+    l.iter().find(|i| i.path == path)
+}
+
+#[cfg(target_os = "android")]
+fn tell_mediastore(path: &str) {
+    plat::with_env(|env| {
+        let p = env.new_string(path)?;
+        env.call_static_method(plat::bridge().unwrap(), "scanPath", "(Ljava/lang/String;)V", &[jni::objects::JValue::Object(&p)])?;
+        Ok(())
+    });
+}
+#[cfg(not(target_os = "android"))]
+fn tell_mediastore(_: &str) {}
+
+pub fn fileops() -> String {
+    let mut r = Report { lines: Vec::new(), failed: 0 };
+    let t = |n: u32| format!("{DIR}/t{n}.jpg");
+    // 0. The pushed test pictures, known to MediaStore.
+    for n in 1..=6 {
+        tell_mediastore(&t(n));
+    }
+    let l = lib();
+    let found = (1..=6).filter(|&n| find(&l, &t(n)).is_some()).count();
+    r.check("6 test pictures found in the library", found == 6, format!("{found} found"));
+    if found < 6 {
+        return finish(r);
+    }
+    let item = |l: &[Item], n: u32| find(l, &t(n)).cloned().unwrap();
+
+    // 1. Rename (same folder).
+    let to = format!("{DIR}/renamed one.jpg");
+    let res = plat::move_file(&t(1), &to);
+    let l = lib();
+    r.check(
+        "rename t1.jpg -> 'renamed one.jpg'",
+        res.is_ok() && Path::new(&to).exists() && !Path::new(&t(1)).exists() && find(&l, &to).is_some() && find(&l, &t(1)).is_none(),
+        format!("{res:?}"),
+    );
+
+    // 2. Copy to a new folder (made on the way).
+    let c2 = ops::free_path(DIR2, "t2.jpg");
+    let res = plat::copy_file(&t(2), &c2);
+    let l = lib();
+    let same_size = std::fs::metadata(&t(2)).map(|m| m.len()).ok() == std::fs::metadata(&c2).map(|m| m.len()).ok();
+    r.check(
+        "copy t2.jpg into SnapshotsTest2 (new folder)",
+        res.is_ok() && Path::new(&t(2)).exists() && Path::new(&c2).exists() && same_size && find(&l, &c2).is_some() && find(&l, &t(2)).is_some(),
+        format!("{res:?}"),
+    );
+
+    // 3. Move to that folder.
+    let m3 = ops::free_path(DIR2, "t3.jpg");
+    let res = plat::move_file(&t(3), &m3);
+    let l = lib();
+    r.check(
+        "move t3.jpg into SnapshotsTest2",
+        res.is_ok() && Path::new(&m3).exists() && !Path::new(&t(3)).exists() && find(&l, &m3).is_some() && find(&l, &t(3)).is_none(),
+        format!("{res:?}"),
+    );
+
+    // 4. Rotate (orientation tag only): MediaStore should then say 90 degrees.
+    let it = item(&l, 4);
+    let before = std::fs::metadata(&t(4)).map(|m| m.len()).unwrap_or(0);
+    let res = plat::rotate(&it, true);
+    let l = lib();
+    let o = find(&l, &t(4)).map(|i| i.orient);
+    r.check("rotate t4.jpg a quarter turn", res.is_ok() && o == Some(90), format!("{res:?}, orientation now {o:?}, size {before} -> {}", std::fs::metadata(&t(4)).map(|m| m.len()).unwrap_or(0)));
+    let res = plat::rotate(find(&l, &t(4)).unwrap_or(&it), true);
+    let l = lib();
+    let o = find(&l, &t(4)).map(|i| i.orient);
+    r.check("rotate t4.jpg again (180)", res.is_ok() && o == Some(180), format!("{res:?}, orientation now {o:?}"));
+
+    // 5. Delete (permanent).
+    let it = item(&l, 5);
+    let res = plat::delete(&it);
+    let l = lib();
+    r.check(
+        "delete t5.jpg (permanent)",
+        res.is_ok() && !Path::new(&t(5)).exists() && find(&l, &t(5)).is_none(),
+        format!("{res:?}"),
+    );
+
+    // 6. Copy into the same folder: a free name "t6 (1).jpg", the original untouched.
+    let c6 = ops::free_path(DIR, "t6.jpg");
+    let res = plat::copy_file(&t(6), &c6);
+    r.check(
+        "copy t6.jpg beside itself -> 't6 (1).jpg'",
+        res.is_ok() && c6.ends_with("t6 (1).jpg") && Path::new(&c6).exists() && Path::new(&t(6)).exists(),
+        format!("{res:?} -> {c6}"),
+    );
+
+    // 7. Refuses to overwrite.
+    let res = plat::move_file(&t(6), &c6);
+    r.check("moving onto an existing name is refused", res.is_err() && Path::new(&t(6)).exists(), format!("{res:?}"));
+
+    // Clean up: delete everything the test made, then the folders.
+    let l = lib();
+    let mine: Vec<Item> = l.iter().filter(|i| i.path.starts_with(&format!("{DIR}/")) || i.path.starts_with(&format!("{DIR2}/"))).cloned().collect();
+    for i in &mine {
+        let _ = plat::delete(i);
+    }
+    let _ = std::fs::remove_dir(DIR2);
+    let _ = std::fs::remove_dir(DIR);
+    let l = lib();
+    let left = l.iter().filter(|i| i.path.starts_with(DIR)).count();
+    r.check("clean-up: test folders and library entries gone", left == 0 && !Path::new(DIR).exists() && !Path::new(DIR2).exists(), format!("{left} left"));
+    finish(r)
+}
+
+fn finish(r: Report) -> String {
+    let mut s = r.lines.join("\n");
+    s.push_str(&format!("\n{}\n", if r.failed == 0 { "ALL PASSED".to_string() } else { format!("{} FAILED", r.failed) }));
+    s
+}

@@ -1,0 +1,37 @@
+[package]
+name = "snapshots"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Snapshots: a quick photo and video viewer for Android phones and tablets."
+
+[lib]
+name = "snapshots"
+path = "src/lib.rs"
+# The Android build turns it into libsnapshots.so with `cargo rustc --crate-type cdylib` (scripts/build_apk.sh).
+crate-type = ["rlib"]
+
+[[bin]]
+name = "Snapshots"
+path = "src/main.rs"
+
+[dependencies]
+# Same egui fork + commit as ChronoSort (006) and OculusLiber (008): glow (OpenGL) renderer, so the
+# Android video texture (SurfaceTexture, "external" OES texture) can be drawn in a paint callback.
+eframe = { git = "https://github.com/storytold/egui.git", rev = "8a3c5ecb29ab8679d57035f2cb51d7ec8a5c080f", default-features = false, features = ["glow", "default_fonts"] }
+egui = { git = "https://github.com/storytold/egui.git", rev = "8a3c5ecb29ab8679d57035f2cb51d7ec8a5c080f" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+# Desktop decoding (development build) and the test driver's PNG screenshots.
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+eframe = { git = "https://github.com/storytold/egui.git", rev = "8a3c5ecb29ab8679d57035f2cb51d7ec8a5c080f", default-features = false, features = ["accesskit"] }
+time = { version = "0.3", features = ["local-offset"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { git = "https://github.com/storytold/egui.git", rev = "8a3c5ecb29ab8679d57035f2cb51d7ec8a5c080f", default-features = false, features = ["android-native-activity"] }
+winit = { version = "0.30.13", default-features = false, features = ["android-native-activity"] }
+# Android has no system font with ⏸ ⏭ and friends, so egui bundles its monochrome emoji fonts there.
+egui = { git = "https://github.com/storytold/egui.git", rev = "8a3c5ecb29ab8679d57035f2cb51d7ec8a5c080f", features = ["monochrome_emoji_fonts"] }
+jni = "0.21.1"
