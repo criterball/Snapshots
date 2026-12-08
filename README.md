@@ -33,4 +33,9 @@ see `scripts/env.sh`, `scripts/env_android.sh` (paths are for my machine) and
 `scripts/build_apk.sh` (cargo -> javac + d8 -> aapt2 -> zipalign -> apksigner, no Gradle).
 You need your own signing key in `keys/`.
 
+## Licence
+
+GPL-3.0 (see `LICENSE`). Anyone who distributes a changed version must publish its source under
+GPL-3.0 too. No warranty of any kind.
+
 Built with Claude (Anthropic).
