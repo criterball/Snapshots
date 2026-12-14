@@ -17,6 +17,10 @@ out="$proj/target/apk"
 rm -rf "$out" && mkdir -p "$out/stage/lib/arm64-v8a" "$out/classes" "$out/dex" "$out/res"
 
 echo "== [1/6] cargo build (aarch64-linux-android, release) =="
+# No local folder names in the published library (panic messages carry source paths).
+# Most specific prefix last: rustc applies the last matching one.
+ws="$(cygpath -w "$(cd "$proj/.." && pwd)")"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="--remap-path-prefix=$ws=ws --remap-path-prefix=$(cygpath -w "$CARGO_HOME")=cargo --remap-path-prefix=$(cygpath -w "$proj")=app"
 cargo rustc --release --lib --crate-type cdylib --target aarch64-linux-android -p snapshots
 cp target/aarch64-linux-android/release/libsnapshots.so "$out/stage/lib/arm64-v8a/"
 

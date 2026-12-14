@@ -9,7 +9,8 @@ A quick photo and video viewer for Android, written in Rust (egui) with a small 
 - Years, Folders and Timeline views; Photos / Videos / Both filter; pinch the grid to resize;
   a fast-scroll handle to fly through the years.
 - Viewer: swipe left/right for next/previous, up/down for next/previous folder (or year / month);
-  pinch or double-tap to zoom; videos start straight away (hardware decoding).
+  pinch or double-tap to zoom; pinch in at normal size to go back to the folder / year / Timeline;
+  videos start straight away (hardware decoding).
 - Photo frame: choose folders, interval and order; fills the screen with no frames or borders;
   optional clock; sleep timer (15 / 30 / 60 / 90 min) or a turn-off time, after which Snapshots
   closes and (if you allow it once) turns the screen off.

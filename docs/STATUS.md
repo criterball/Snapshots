@@ -25,6 +25,17 @@
 - Moto g86: user will test it later (can't be connected).
 - GitHub: criterball/Snapshots (public, user asked 2026-12-08) + release v0.1.0 with the APK.
 
+## v0.1.1 (2026-12-14) — pinch to go back
+- Viewer: pinch in at normal size -> the picture shrinks (down to 45%) with a hint pill; let go below 85%
+  -> back to the grid of the folder / year now shown (Timeline: the Timeline), with that picture revealed.
+  Let go above 85% -> springs back. Zooming out of a zoomed-in picture stops at full size (no accidental close).
+- Back (button / Android Back) now also returns to the folder / year now shown, not the one the viewer was opened from.
+- Desktop driver test passed (`--steps viewer_photo,viewer_next_group,viewer_pinch_back`: opened 2025, swiped to
+  2023, pinch back -> 2023 grid). Driver now waits for the library also when only some steps run.
+- NOT yet tested with real fingers on a tablet (no device connected on 2026-12-14).
+- build_apk.sh remaps local source paths (v0.1.0's library carried local build folder paths); APK scan clean.
+- APK: dist/Snapshots-0.1.1-arm64.apk.
+
 ## How to build / test
 - `bash scripts/build_apk.sh --install` (cargo -> javac+d8 -> aapt2 -> sign; copies APK to dist/).
 - `bash scripts/tablet_test.sh <prefix> [steps]` -> temp/snap_shots/<prefix>/ (screens + metrics.txt).

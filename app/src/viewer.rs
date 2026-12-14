@@ -1,6 +1,6 @@
 //! Full-screen viewer. Swipe left / right: next / previous. Swipe up / down: next / previous
-//! folder (or year; in the Timeline, month). Pinch or double-tap to zoom. Tap: show or hide the
-//! buttons. Videos start at once (first frame shown while the player gets ready).
+//! folder (or year; in the Timeline, month). Pinch or double-tap to zoom; pinch in at normal size
+//! to go back to the grid (folder, year or Timeline). Tap: show or hide the buttons. Videos start at once (first frame shown while the player gets ready).
 
 use crate::loader::Kind;
 use crate::media::{self, Group, Item, View};
@@ -23,6 +23,8 @@ pub struct Viewer {
     axis: Option<bool>,
     zoom: f32,
     pan: Vec2,
+    pinching: bool,
+    pinch_from_full: bool,
     pub chrome: bool,
     tap_at: Option<f64>,
     banner: Option<(String, f64)>,
@@ -48,6 +50,8 @@ impl Viewer {
             axis: None,
             zoom: 1.0,
             pan: Vec2::ZERO,
+            pinching: false,
+            pinch_from_full: false,
             chrome: false,
             tap_at: None,
             banner: None,
@@ -162,6 +166,17 @@ impl Viewer {
         self.pan = Vec2::ZERO;
     }
 
+    fn back_label(&self) -> String {
+        if !self.sections.is_empty() {
+            "the Timeline".into()
+        } else {
+            match self.leave_to() {
+                Screen::Group(_) => self.group_label(),
+                _ => "the list".into(),
+            }
+        }
+    }
+
     fn can_group(&self, d: i32) -> bool {
         if !self.sections.is_empty() {
             let cur = self.sections.iter().rposition(|(_, s)| *s <= self.pos).unwrap_or(0) as i64 + d as i64;
@@ -181,6 +196,18 @@ impl Viewer {
         }
     }
 
+    /// Where Back goes: the grid of the folder / year now shown (it may differ from the one
+    /// the viewer was opened from after swiping up / down).
+    pub fn leave_to(&self) -> Screen {
+        match &self.came_from {
+            Screen::Group(_) if self.sections.is_empty() => match self.lists.get(self.g) {
+                Some(g) => Screen::Group(g.key.clone()),
+                None => self.came_from.clone(),
+            },
+            s => s.clone(),
+        }
+    }
+
     /// Test driver hooks.
     pub fn drive_step(&mut self, d: i32) -> bool {
         self.step(d)
@@ -191,7 +218,18 @@ impl Viewer {
     pub fn drive_zoom(&mut self, z: f32) {
         self.zoom = z;
     }
+    /// As if two fingers pinched the picture down to `z` and were lifted.
+    pub fn drive_pinch(&mut self, z: f32) {
+        self.zoom = z;
+        self.pinching = true;
+        self.pinch_from_full = true;
+    }
 }
+
+/// Pinching in at normal size shrinks the picture down to this...
+const PINCH_MIN: f32 = 0.45;
+/// ...and letting go below this goes back to the grid.
+const PINCH_CLOSE: f32 = 0.85;
 
 /// Where a picture of `size` goes inside `area` at `zoom`.
 fn fit(size: Vec2, area: Rect, zoom: f32, center: egui::Pos2) -> Rect {
@@ -273,18 +311,27 @@ fn body(app: &mut App, ui: &mut egui::Ui, v: &mut Viewer) -> bool {
     let wheel_zoom = ctx.input(|i| i.zoom_delta());
     if let Some(mt) = multi.filter(|m| m.num_touches >= 2) {
         let old = v.zoom;
-        let new = (old * mt.zoom_delta).clamp(1.0, 8.0);
+        if !v.pinching {
+            // Shrinking below full size (to go back to the grid) only when the pinch starts
+            // at full size, not when zooming out of a zoomed-in picture.
+            v.pinch_from_full = old <= 1.01;
+        }
+        let min = if v.pinch_from_full { PINCH_MIN } else { 1.0 };
+        let new = (old * mt.zoom_delta).clamp(min, 8.0);
         let p = mt.center_pos - area.center();
         v.pan = p - (p - v.pan) * (new / old) + mt.translation_delta;
         v.zoom = new;
         v.off = Vec2::ZERO;
         v.axis = None;
+        v.pinching = true;
     } else if (wheel_zoom - 1.0).abs() > 0.001 {
         v.zoom = (v.zoom * wheel_zoom).clamp(1.0, 8.0);
     } else if resp.dragged() {
         let d = resp.drag_delta();
         if v.zoom > 1.01 {
             v.pan += d;
+        } else if v.zoom < 0.999 {
+            // Spring-back from a pinch in: no swiping meanwhile.
         } else {
             v.off += d;
             if v.axis.is_none() && v.off.length() > 14.0 {
@@ -295,6 +342,25 @@ fn body(app: &mut App, ui: &mut egui::Ui, v: &mut Viewer) -> bool {
                 Some(false) => v.off.x = 0.0,
                 None => {}
             }
+        }
+    }
+    // Fingers lifted after pinching in: back to the grid, or spring back to full size.
+    if multi.is_none_or(|m| m.num_touches < 2) {
+        if v.pinching && v.zoom < PINCH_CLOSE {
+            v.pinching = false;
+            app.reveal = Some(item.id);
+            app.go(v.leave_to());
+            ctx.request_repaint();
+            return false;
+        }
+        v.pinching = false;
+        if v.zoom < 1.0 {
+            v.zoom += (1.0 - v.zoom) * (1.0 - (-dt * 16.0).exp());
+            if v.zoom > 0.995 {
+                v.zoom = 1.0;
+                v.pan = Vec2::ZERO;
+            }
+            ctx.request_repaint();
         }
     }
     if resp.drag_stopped() && v.zoom <= 1.01 {
@@ -382,6 +448,10 @@ fn body(app: &mut App, ui: &mut egui::Ui, v: &mut Viewer) -> bool {
     let center = area.center() + off;
     let zoom = v.zoom;
     let shown = paint(app, ui, &item, area, center + v.pan, zoom);
+    if v.pinching && zoom < 1.0 {
+        let txt = if zoom < PINCH_CLOSE { format!("Let go: back to {}", v.back_label()) } else { "Pinch in to go back".to_string() };
+        pill(ui, pos2(area.center().x, area.bottom() - 90.0), &txt);
+    }
     if shown.is_none() && !item.video {
         ui.painter().add(egui::Shape::Noop);
         ui.put(Rect::from_center_size(center, vec2(40.0, 40.0)), egui::Spinner::new().size(32.0));
@@ -564,8 +634,7 @@ fn chrome(app: &mut App, ui: &mut egui::Ui, v: &mut Viewer, item: &Item, area: R
     });
     if !keep {
         app.reveal = Some(item.id);
-        let to = v.came_from.clone();
-        app.go(to);
+        app.go(v.leave_to());
         return false;
     }
 

@@ -93,6 +93,14 @@ const STEPS: &[(&str, Setup)] = &[
             a.dialog = Some(Dialog::Info(id));
         }
     }),
+    ("viewer_pinch_back", |a, _| {
+        // Pinch in at full size and let go: back to the grid of the folder shown now.
+        a.dialog = None;
+        if let Some(v) = &mut a.viewer {
+            v.drive_zoom(1.0);
+            v.drive_pinch(0.6);
+        }
+    }),
     ("viewer_video", |a, _| {
         a.dialog = None;
         a.viewer = None;
@@ -186,8 +194,8 @@ pub fn step(app: &mut App, ctx: &egui::Context) {
         finish(app, ctx);
         return;
     }
-    // Wait for the library first.
-    if sh.step == 0 && sh.frame == 0 && waiting_for_library {
+    // Wait for the library before the first step that runs (also when only some steps run).
+    if sh.log.is_empty() && sh.frame == 0 && waiting_for_library {
         return;
     }
     let (name, setup) = STEPS[sh.step];

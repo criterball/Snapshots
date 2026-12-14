@@ -226,8 +226,7 @@ impl App {
             Screen::Viewer => {
                 if let Some(v) = self.viewer.take() {
                     self.reveal = v.current_id();
-                    let to = v.came_from.clone();
-                    self.go(to);
+                    self.go(v.leave_to());
                 } else {
                     self.go(Screen::Home);
                 }
