@@ -52,3 +52,18 @@
 
 ## Next (resume here)
 - User feedback on v0.1.0, then the untested items above (use a test folder for file operations).
+
+## v0.1.2 (2026-12-21) — crop
+- Viewer: Crop button (photos). Drag corners, edges or the middle of the box; ratios Free / Original /
+  Square / 4:3 / 16:9 (turned to match a tall picture); Reset; Save… asks "Save as a new copy"
+  ("name (cropped).ext" beside it, original untouched) or "Replace the original" (red, no undo).
+  Android Back: closes the question, then leaves crop. HEIC and other kinds: new JPEG copy only.
+- Bridge.crop: BitmapRegionDecoder on the stored pixels (orientation tag kept, so no turning and no
+  second copy in memory), JPEG/WebP quality 95, PNG lossless; written beside the original first, read
+  back and size-checked, then swapped in with one rename. Date taken, camera and GPS tags copied.
+  Mirrored photos (orientation 2/4/5/7) are refused. largeHeap on for big photos.
+- Tests: fileops self-test now 14 checks, ALL PASSED on Idea Tab Pro (crop upright as copy, crop of a
+  180-turned photo over the original, crop of a 90-turned photo as copy; pixels checked as shown).
+  Desktop driver: steps viewer_crop, crop_ask (screens); crop_do_copy / crop_do_replace change files,
+  so they run only when named (use --root on a test folder). Tablet screens checked.
+- NOT yet tested: real-finger dragging on the tablet; a big (50 MP) photo on the slow TB-X606F; HEIC.

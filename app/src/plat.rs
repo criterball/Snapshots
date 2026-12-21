@@ -249,6 +249,26 @@ mod android {
         ok(r)
     }
 
+    /// Crops `item` to `r` (0..1 of the upright picture: left, top, right, bottom) into `dst`
+    /// (`dst == item.path` replaces the original).
+    pub fn crop(item: &Item, dst: &str, r: [f32; 4]) -> Result<(), String> {
+        let res = with_env(|env| {
+            let a = env.new_string(&item.path)?;
+            let b = env.new_string(dst)?;
+            let o = env
+                .call_static_method(
+                    bridge().unwrap(),
+                    "crop",
+                    "(Ljava/lang/String;Ljava/lang/String;FFFF)Ljava/lang/String;",
+                    &[JValue::Object(&a), JValue::Object(&b), JValue::Float(r[0]), JValue::Float(r[1]), JValue::Float(r[2]), JValue::Float(r[3])],
+                )?
+                .l()?;
+            Ok(String::from(env.get_string(&JString::from(o))?))
+        })
+        .unwrap_or_else(|| "The system refused".into());
+        ok(res)
+    }
+
     /// Closes the window and removes the task (before the process exits).
     pub fn close_window() {
         with_env(|env| {
@@ -464,5 +484,36 @@ mod desktop {
     }
     pub fn rotate(_: &Item, _: bool) -> Result<(), String> {
         Err("Rotating is done on Android only".into())
+    }
+    /// Desktop (development and the test driver): same rules as Android, without the tags.
+    pub fn crop(item: &Item, dst: &str, r: [f32; 4]) -> Result<(), String> {
+        let replace = dst == item.path;
+        if !replace && Path::new(dst).exists() {
+            return Err("Already there".into());
+        }
+        let img = image::ImageReader::open(&item.path).map_err(|e| e.to_string())?.with_guessed_format().map_err(|e| e.to_string())?.decode().map_err(|e| e.to_string())?;
+        let (w, h) = (img.width() as f32, img.height() as f32);
+        let x0 = (r[0] * w).round().clamp(0.0, w) as u32;
+        let y0 = (r[1] * h).round().clamp(0.0, h) as u32;
+        let x1 = (r[2] * w).round().clamp(0.0, w) as u32;
+        let y1 = (r[3] * h).round().clamp(0.0, h) as u32;
+        if x1 < x0 + 2 || y1 < y0 + 2 {
+            return Err("The cropped part is too small".into());
+        }
+        let out = img.crop_imm(x0, y0, x1 - x0, y1 - y0);
+        let ext = Path::new(dst).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let tmp = if replace { format!("{dst}.cropping.{ext}") } else { dst.to_string() };
+        let res = if ext == "jpg" || ext == "jpeg" { out.to_rgb8().save(&tmp) } else { out.save(&tmp) };
+        if let Err(e) = res {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.to_string());
+        }
+        if replace {
+            std::fs::rename(&tmp, dst).map_err(|e| {
+                let _ = std::fs::remove_file(&tmp);
+                e.to_string()
+            })?;
+        }
+        Ok(())
     }
 }

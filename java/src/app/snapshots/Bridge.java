@@ -11,6 +11,8 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.BitmapRegionDecoder;
 import android.graphics.ImageDecoder;
 import android.graphics.Matrix;
 import android.graphics.SurfaceTexture;
@@ -324,6 +326,141 @@ public final class Bridge {
             return "";
         } catch (Throwable t) {
             return "This kind of file can't be rotated";
+        }
+    }
+
+    /** Tags carried from the original to a cropped picture (sizes are set fresh). */
+    static final String[] KEEP_TAGS = {
+        ExifInterface.TAG_ORIENTATION,
+        ExifInterface.TAG_DATETIME, ExifInterface.TAG_DATETIME_ORIGINAL, ExifInterface.TAG_DATETIME_DIGITIZED,
+        ExifInterface.TAG_OFFSET_TIME, ExifInterface.TAG_OFFSET_TIME_ORIGINAL, ExifInterface.TAG_OFFSET_TIME_DIGITIZED,
+        ExifInterface.TAG_SUBSEC_TIME, ExifInterface.TAG_SUBSEC_TIME_ORIGINAL, ExifInterface.TAG_SUBSEC_TIME_DIGITIZED,
+        ExifInterface.TAG_MAKE, ExifInterface.TAG_MODEL, ExifInterface.TAG_SOFTWARE, ExifInterface.TAG_ARTIST,
+        ExifInterface.TAG_COPYRIGHT, ExifInterface.TAG_IMAGE_DESCRIPTION, ExifInterface.TAG_USER_COMMENT,
+        ExifInterface.TAG_EXPOSURE_TIME, ExifInterface.TAG_F_NUMBER, ExifInterface.TAG_ISO_SPEED_RATINGS,
+        ExifInterface.TAG_FOCAL_LENGTH, ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, ExifInterface.TAG_FLASH,
+        ExifInterface.TAG_WHITE_BALANCE, ExifInterface.TAG_EXPOSURE_PROGRAM, ExifInterface.TAG_EXPOSURE_BIAS_VALUE,
+        ExifInterface.TAG_METERING_MODE, "LensMake", "LensModel",
+        ExifInterface.TAG_GPS_LATITUDE, ExifInterface.TAG_GPS_LATITUDE_REF, ExifInterface.TAG_GPS_LONGITUDE,
+        ExifInterface.TAG_GPS_LONGITUDE_REF, ExifInterface.TAG_GPS_ALTITUDE, ExifInterface.TAG_GPS_ALTITUDE_REF,
+        ExifInterface.TAG_GPS_TIMESTAMP, ExifInterface.TAG_GPS_DATESTAMP, ExifInterface.TAG_GPS_PROCESSING_METHOD,
+    };
+
+    /**
+     * Crops a photo to the part [l, t, r, b] (0..1 of the picture as shown, upright) and writes it
+     * to [dst]: the same path replaces the original (written beside it first, then swapped in);
+     * another path makes a new file. The pixels stay as stored and the orientation tag is kept, so
+     * nothing is turned and no second copy of the picture is needed in memory. Date taken, camera
+     * and place tags are carried over. JPEG and WebP are saved at quality 95, PNG losslessly.
+     * "" or an error.
+     */
+    public static String crop(String src, String dst, float l, float t, float r, float b) {
+        File in = new File(src), out = new File(dst);
+        boolean replace = src.equals(dst);
+        String name = out.getName();
+        int dot = name.lastIndexOf('.');
+        String ext = dot > 0 ? name.substring(dot + 1).toLowerCase() : "";
+        File tmp = replace ? new File(in.getParentFile(), "." + name.substring(0, Math.max(dot, 0)) + ".cropping." + ext) : out;
+        Bitmap bm = null;
+        try {
+            if (!replace && out.exists()) return name + " is already there";
+            int o = ExifInterface.ORIENTATION_NORMAL;
+            try {
+                o = new ExifInterface(src).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
+            } catch (Throwable ignored) {
+            }
+            if (o == 2 || o == 4 || o == 5 || o == 7) return "This photo is mirrored; cropping it isn't supported";
+            BitmapFactory.Options bo = new BitmapFactory.Options();
+            bo.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(src, bo);
+            int W = bo.outWidth, H = bo.outHeight;
+            if (W <= 0 || H <= 0) return "This picture can't be read";
+            // Upright (as shown) -> stored: 6 = stored turned a quarter left, 8 = a quarter right.
+            float u0, v0, u1, v1;
+            if (o == 6) { u0 = t; u1 = b; v0 = 1 - r; v1 = 1 - l; }
+            else if (o == 8) { u0 = 1 - b; u1 = 1 - t; v0 = l; v1 = r; }
+            else if (o == 3) { u0 = 1 - r; u1 = 1 - l; v0 = 1 - b; v1 = 1 - t; }
+            else { u0 = l; u1 = r; v0 = t; v1 = b; }
+            android.graphics.Rect rr = new android.graphics.Rect(
+                Math.max(0, Math.round(u0 * W)), Math.max(0, Math.round(v0 * H)),
+                Math.min(W, Math.round(u1 * W)), Math.min(H, Math.round(v1 * H)));
+            if (rr.width() < 2 || rr.height() < 2) return "The cropped part is too small";
+            try {
+                BitmapRegionDecoder d = BitmapRegionDecoder.newInstance(src, false);
+                try {
+                    bm = d.decodeRegion(rr, null);
+                } finally {
+                    d.recycle();
+                }
+            } catch (OutOfMemoryError e) {
+                return "This picture is too big to crop on this device";
+            } catch (Throwable e) {
+                bm = null;
+            }
+            if (bm == null) {
+                // Kinds the region decoder can't read: decode the whole picture, then cut.
+                Bitmap all = BitmapFactory.decodeFile(src);
+                if (all == null) return "This kind of picture can't be cropped";
+                bm = Bitmap.createBitmap(all, rr.left, rr.top, rr.width(), rr.height());
+                if (bm != all) all.recycle();
+            }
+            Bitmap.CompressFormat fmt;
+            int q = 95;
+            if (ext.equals("png")) fmt = Bitmap.CompressFormat.PNG;
+            else if (ext.equals("webp")) fmt = Build.VERSION.SDK_INT >= 30 ? Bitmap.CompressFormat.WEBP_LOSSY : Bitmap.CompressFormat.WEBP;
+            else fmt = Bitmap.CompressFormat.JPEG;
+            File dir = tmp.getParentFile();
+            if (dir != null && !dir.isDirectory() && !dir.mkdirs()) return "Couldn't make the folder " + dir;
+            try (OutputStream os = new FileOutputStream(tmp)) {
+                if (!bm.compress(fmt, q, os)) throw new java.io.IOException("the picture couldn't be written");
+                os.flush();
+            }
+            int ow = bm.getWidth(), oh = bm.getHeight();
+            bm.recycle();
+            bm = null;
+            // Read it back before anything else happens: right size, or nothing changes.
+            BitmapFactory.Options chk = new BitmapFactory.Options();
+            chk.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(tmp.getPath(), chk);
+            if (chk.outWidth != ow || chk.outHeight != oh) {
+                tmp.delete();
+                return "The cropped picture didn't check out; nothing was changed";
+            }
+            copyTags(src, tmp.getPath(), ow, oh);
+            long mod = in.lastModified();
+            if (replace) {
+                // rename() swaps the new file in over the original in one step.
+                if (!tmp.renameTo(in)) {
+                    tmp.delete();
+                    return "Couldn't replace the original; it is unchanged";
+                }
+                // A second on, so the scanner sees the change and makes a new thumbnail.
+                in.setLastModified(mod + 1000);
+            } else {
+                out.setLastModified(mod);
+            }
+            scan(dst);
+            return "";
+        } catch (Throwable e) {
+            if (bm != null) bm.recycle();
+            tmp.delete();
+            return "Cropping failed: " + e.getMessage();
+        }
+    }
+
+    static void copyTags(String from, String to, int w, int h) {
+        try {
+            ExifInterface a = new ExifInterface(from);
+            ExifInterface z = new ExifInterface(to);
+            for (String tag : KEEP_TAGS) {
+                String v = a.getAttribute(tag);
+                if (v != null) z.setAttribute(tag, v);
+            }
+            z.setAttribute(ExifInterface.TAG_PIXEL_X_DIMENSION, Integer.toString(w));
+            z.setAttribute(ExifInterface.TAG_PIXEL_Y_DIMENSION, Integer.toString(h));
+            z.saveAttributes();
+        } catch (Throwable ignored) {
+            // PNG / WebP on older Android: no tags, the picture itself is fine.
         }
     }
 

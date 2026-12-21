@@ -224,6 +224,9 @@ impl App {
         }
         match self.screen.clone() {
             Screen::Viewer => {
+                if self.viewer.as_mut().is_some_and(|v| v.crop_back()) {
+                    return;
+                }
                 if let Some(v) = self.viewer.take() {
                     self.reveal = v.current_id();
                     self.go(v.leave_to());

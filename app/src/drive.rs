@@ -50,6 +50,19 @@ fn open_first(app: &mut App, video: bool) {
     }
 }
 
+/// Crops the picture shown in the viewer (left 10%, top 20%, right 30%, bottom 10% off).
+fn crop_now(a: &mut App, replace: bool) {
+    let Some(v) = &mut a.viewer else { return };
+    v.crop = None;
+    let Some(id) = v.current_id() else { return };
+    let Some(it) = a.by_id(id).cloned() else { return };
+    let log = format!("crop {} ({} x {}) -> {}", it.path, it.w, it.h, if replace { "replace".to_string() } else { crate::ops::crop_copy_path(&it) });
+    crate::ops::crop(a, it, [0.1, 0.2, 0.7, 0.9], replace);
+    if let Some(sh) = a.shots.as_mut() {
+        sh.log.push(log);
+    }
+}
+
 const STEPS: &[(&str, Setup)] = &[
     ("years", |a, _| {
         a.s.view = View::Years;
@@ -93,10 +106,30 @@ const STEPS: &[(&str, Setup)] = &[
             a.dialog = Some(Dialog::Info(id));
         }
     }),
+    ("viewer_crop", |a, _| {
+        a.dialog = None;
+        if let Some(v) = &mut a.viewer {
+            if let Some(id) = v.current_id() {
+                v.drive_crop(id, [0.15, 0.2, 0.8, 0.75], 0, false);
+            }
+        }
+    }),
+    ("crop_ask", |a, _| {
+        if let Some(v) = &mut a.viewer {
+            if let Some(id) = v.current_id() {
+                v.drive_crop(id, [0.15, 0.2, 0.8, 0.75], 0, true);
+            }
+        }
+    }),
+    // Only on request (they change files: use a test folder): save the crop as a new copy, then
+    // crop that copy again over itself.
+    ("crop_do_copy", |a, _| crop_now(a, false)),
+    ("crop_do_replace", |a, _| crop_now(a, true)),
     ("viewer_pinch_back", |a, _| {
         // Pinch in at full size and let go: back to the grid of the folder shown now.
         a.dialog = None;
         if let Some(v) = &mut a.viewer {
+            v.crop = None;
             v.drive_zoom(1.0);
             v.drive_pinch(0.6);
         }
@@ -183,7 +216,7 @@ pub fn step(app: &mut App, ctx: &egui::Context) {
         let n = STEPS[sh.step].0;
         let skip = match &sh.only {
             Some(l) => !l.iter().any(|x| x == n),
-            None => n == "back_test",
+            None => n == "back_test" || n.starts_with("crop_do"),
         };
         if !skip {
             break;
@@ -214,6 +247,7 @@ pub fn step(app: &mut App, ctx: &egui::Context) {
         "slideshow" => f >= 120,
         "slideshow_next" => f >= 420,
         "back_test" => app.started.elapsed().as_secs() >= 12 && f >= 60,
+        n if n.starts_with("crop_do") => (f >= 30 && app.job.is_none() && !app.scanning() && !app.loader.busy()) || f >= 600,
         _ => (f >= 20 && !app.loader.busy() && !app.scanning()) || f >= 360,
     };
     if !ready {

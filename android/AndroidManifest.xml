@@ -3,8 +3,8 @@
      No INTERNET permission: nothing can leave the device. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="app.snapshots"
-    android:versionCode="2"
-    android:versionName="0.1.1">
+    android:versionCode="3"
+    android:versionName="0.1.2">
 
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="34" />
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
@@ -24,6 +24,7 @@
         android:debuggable="true"
         android:extractNativeLibs="true"
         android:allowBackup="false"
+        android:largeHeap="true"
         android:requestLegacyExternalStorage="true"
         android:theme="@android:style/Theme.Black.NoTitleBar">
         <activity

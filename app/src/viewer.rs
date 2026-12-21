@@ -1,11 +1,12 @@
 //! Full-screen viewer. Swipe left / right: next / previous. Swipe up / down: next / previous
 //! folder (or year; in the Timeline, month). Pinch or double-tap to zoom; pinch in at normal size
-//! to go back to the grid (folder, year or Timeline). Tap: show or hide the buttons. Videos start at once (first frame shown while the player gets ready).
+//! to go back to the grid (folder, year or Timeline). Tap: show or hide the buttons. Crop: drag the corners, edges or the
+//! middle of the box, then save as a new copy or over the original. Videos start at once (first frame shown while the player gets ready).
 
 use crate::loader::Kind;
 use crate::media::{self, Group, Item, View};
 use crate::video::Video;
-use crate::{ACCENT, App, DANGER, DIM, Screen, ops, plat};
+use crate::{ACCENT, App, DANGER, DIM, RAISED, Screen, ops, plat};
 use egui::{Color32, Rect, RichText, Sense, Vec2, pos2, vec2};
 
 pub struct Viewer {
@@ -32,6 +33,51 @@ pub struct Viewer {
     video_id: i64,
     screen_on: bool,
     last_t: f64,
+    /// Cropping the picture shown (the normal swipes and buttons are off meanwhile).
+    pub crop: Option<Crop>,
+}
+
+/// The crop box, as parts (0..1) of the upright picture.
+pub struct Crop {
+    id: i64,
+    pub r: Rect,
+    ratio: usize,
+    grab: Option<Grab>,
+    /// The "save as new / replace" question is showing.
+    pub asking: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Grab {
+    /// 0 top left, 1 top right, 2 bottom right, 3 bottom left.
+    Corner(u8),
+    /// 0 left, 1 top, 2 right, 3 bottom.
+    Edge(u8),
+    Move,
+}
+
+const RATIOS: [&str; 5] = ["Free", "Original", "Square", "4:3", "16:9"];
+
+impl Crop {
+    fn new(id: i64) -> Crop {
+        Crop { id, r: Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), ratio: 0, grab: None, asking: false }
+    }
+    /// Width / height the box must keep (picture `pw` x `ph`), None for Free.
+    fn aspect(&self, pw: f32, ph: f32) -> Option<f32> {
+        let tall = ph > pw;
+        let turn = |a: f32| if tall { 1.0 / a } else { a };
+        match self.ratio {
+            1 => Some(pw / ph),
+            2 => Some(1.0),
+            3 => Some(turn(4.0 / 3.0)),
+            4 => Some(turn(16.0 / 9.0)),
+            _ => None,
+        }
+    }
+    /// The crop as left, top, right, bottom.
+    pub fn parts(&self) -> [f32; 4] {
+        [self.r.min.x, self.r.min.y, self.r.max.x, self.r.max.y]
+    }
 }
 
 impl Viewer {
@@ -59,6 +105,7 @@ impl Viewer {
             video_id: 0,
             screen_on: false,
             last_t: 0.0,
+            crop: None,
         };
         v.flatten();
         v
@@ -218,6 +265,25 @@ impl Viewer {
     pub fn drive_zoom(&mut self, z: f32) {
         self.zoom = z;
     }
+    /// Starts cropping the picture shown with the box at `r` (left, top, right, bottom).
+    pub fn drive_crop(&mut self, id: i64, r: [f32; 4], ratio: usize, asking: bool) {
+        let mut c = Crop::new(id);
+        c.r = Rect::from_min_max(pos2(r[0], r[1]), pos2(r[2], r[3]));
+        c.ratio = ratio;
+        c.asking = asking;
+        self.chrome = false;
+        self.reset_zoom();
+        self.crop = Some(c);
+    }
+    /// Back while cropping: closes the question, else stops cropping. False if not cropping.
+    pub fn crop_back(&mut self) -> bool {
+        match &mut self.crop {
+            Some(c) if c.asking => c.asking = false,
+            Some(_) => self.crop = None,
+            None => return false,
+        }
+        true
+    }
     /// As if two fingers pinched the picture down to `z` and were lifted.
     pub fn drive_pinch(&mut self, z: f32) {
         self.zoom = z;
@@ -304,6 +370,12 @@ fn body(app: &mut App, ui: &mut egui::Ui, v: &mut Viewer) -> bool {
     let item = app.item(cur_n).clone();
     v.cur_id = item.id;
     v.cur_path = item.path.clone();
+    if v.crop.as_ref().is_some_and(|c| c.id != item.id || item.video) {
+        v.crop = None;
+    }
+    if v.crop.is_some() {
+        return crop_screen(app, ui, v, &item, area);
+    }
 
     // ---------------------------------------------------------------- input
     let resp = ui.interact(area, ui.scope_id().with("viewer"), Sense::click_and_drag());
@@ -643,6 +715,7 @@ fn chrome(app: &mut App, ui: &mut egui::Ui, v: &mut Viewer, item: &Item, area: R
     let mut acts: Vec<(Icon, &str, u8)> = Vec::new();
     if !item.video {
         acts.push((Icon::Rotate, "Rotate", 0));
+        acts.push((Icon::Crop, "Crop", 7));
     }
     acts.extend([
         (Icon::Share, "Share", 1),
@@ -670,9 +743,269 @@ fn chrome(app: &mut App, ui: &mut egui::Ui, v: &mut Viewer, item: &Item, area: R
                 3 => app.dialog = Some(ops::Dialog::dest(ids, false)),
                 4 => app.dialog = Some(ops::Dialog::dest(ids, true)),
                 5 => app.dialog = Some(ops::Dialog::delete(ids)),
+                7 => {
+                    v.reset_zoom();
+                    v.chrome = false;
+                    v.crop = Some(Crop::new(item.id));
+                }
                 _ => app.dialog = Some(ops::Dialog::Info(item.id)),
             }
         }
     }
     true
+}
+
+// ==================================================================== crop
+
+/// The crop screen: the whole picture with the box over it, ratios and Save at the bottom.
+fn crop_screen(app: &mut App, ui: &mut egui::Ui, v: &mut Viewer, item: &Item, area: Rect) -> bool {
+    let ctx = ui.ctx().clone();
+    let [top, bottom, left, right] = crate::system_bars(&ctx);
+    let top_r = Rect::from_min_max(area.min, pos2(area.right(), area.top() + top + 64.0));
+    let bot_r = Rect::from_min_max(pos2(area.left(), area.bottom() - bottom - 124.0), area.max);
+    let space = Rect::from_min_max(
+        pos2(area.left() + left + 28.0, top_r.bottom() + 24.0),
+        pos2(area.right() - right - 28.0, bot_r.top() - 24.0),
+    );
+    let Some((tex, tsize)) = best(app, item, 1.0) else {
+        ui.put(Rect::from_center_size(space.center(), vec2(40.0, 40.0)), egui::Spinner::new().size(32.0));
+        return true;
+    };
+    let (pw, ph) = item.shown_size();
+    let psize = if pw > 0 && ph > 0 { vec2(pw as f32, ph as f32) } else { tsize };
+    let ir = fit(psize, space, 1.0, space.center());
+    egui::Image::new((tex, ir.size())).paint_at(ui, ir);
+
+    let c = v.crop.as_mut().unwrap();
+    let aspect = c.aspect(psize.x, psize.y);
+    let to_screen = |n: Rect| Rect::from_min_max(ir.lerp_inside(n.min.to_vec2()), ir.lerp_inside(n.max.to_vec2()));
+    let to_parts = |s: Rect| {
+        let a = (s.min - ir.min) / ir.size();
+        let b = (s.max - ir.min) / ir.size();
+        Rect::from_min_max(pos2(a.x.clamp(0.0, 1.0), a.y.clamp(0.0, 1.0)), pos2(b.x.clamp(0.0, 1.0), b.y.clamp(0.0, 1.0)))
+    };
+    let min = 48.0f32.min(ir.width() * 0.4).min(ir.height() * 0.4);
+
+    // ---------------------------------------------------------------- dragging the box
+    let resp = ui.interact(space.expand(24.0), ui.scope_id().with("crop"), Sense::drag());
+    let mut sr = to_screen(c.r);
+    if resp.drag_started() && !c.asking {
+        c.grab = resp.interact_pointer_pos().and_then(|p| {
+            let corners = [sr.left_top(), sr.right_top(), sr.right_bottom(), sr.left_bottom()];
+            let (k, d) = corners.iter().enumerate().map(|(k, q)| (k, q.distance(p))).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+            if d < 44.0 {
+                return Some(Grab::Corner(k as u8));
+            }
+            if aspect.is_none() {
+                let in_x = p.x > sr.left() && p.x < sr.right();
+                let in_y = p.y > sr.top() && p.y < sr.bottom();
+                let edges = [
+                    (in_y, (p.x - sr.left()).abs()),
+                    (in_x, (p.y - sr.top()).abs()),
+                    (in_y, (p.x - sr.right()).abs()),
+                    (in_x, (p.y - sr.bottom()).abs()),
+                ];
+                if let Some((k, _)) = edges.iter().enumerate().filter(|(_, (ok, d))| *ok && *d < 30.0).min_by(|a, b| a.1.1.total_cmp(&b.1.1)) {
+                    return Some(Grab::Edge(k as u8));
+                }
+            }
+            if sr.contains(p) { Some(Grab::Move) } else { None }
+        });
+    }
+    if resp.dragged() && !c.asking {
+        if let (Some(g), Some(p)) = (c.grab, resp.interact_pointer_pos()) {
+            sr = drag_box(sr, ir, g, p, resp.drag_delta(), aspect, min);
+            c.r = to_parts(sr);
+        }
+    }
+    if resp.drag_stopped() {
+        c.grab = None;
+    }
+
+    // ---------------------------------------------------------------- drawing the box
+    let p = ui.painter();
+    let shade = Color32::from_black_alpha(165);
+    p.rect_filled(Rect::from_min_max(ir.min, pos2(ir.right(), sr.top())), 0.0, shade);
+    p.rect_filled(Rect::from_min_max(pos2(ir.left(), sr.bottom()), ir.max), 0.0, shade);
+    p.rect_filled(Rect::from_min_max(pos2(ir.left(), sr.top()), pos2(sr.left(), sr.bottom())), 0.0, shade);
+    p.rect_filled(Rect::from_min_max(pos2(sr.right(), sr.top()), pos2(ir.right(), sr.bottom())), 0.0, shade);
+    let thin = egui::Stroke::new(1.0, Color32::from_white_alpha(90));
+    for k in 1..3 {
+        let f = k as f32 / 3.0;
+        let x = sr.left() + sr.width() * f;
+        let y = sr.top() + sr.height() * f;
+        p.line_segment([pos2(x, sr.top()), pos2(x, sr.bottom())], thin);
+        p.line_segment([pos2(sr.left(), y), pos2(sr.right(), y)], thin);
+    }
+    p.rect_stroke(sr, 0.0, egui::Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Middle);
+    let thick = egui::Stroke::new(5.0, Color32::WHITE);
+    let arm = 22.0f32.min(sr.width() / 3.0).min(sr.height() / 3.0);
+    for (q, dx, dy) in [(sr.left_top(), 1.0, 1.0), (sr.right_top(), -1.0, 1.0), (sr.right_bottom(), -1.0, -1.0), (sr.left_bottom(), 1.0, -1.0)] {
+        p.line_segment([q, q + vec2(arm * dx, 0.0)], thick);
+        p.line_segment([q, q + vec2(0.0, arm * dy)], thick);
+    }
+    if aspect.is_none() {
+        for (a, b) in [
+            (pos2(sr.center().x - arm, sr.top()), pos2(sr.center().x + arm, sr.top())),
+            (pos2(sr.center().x - arm, sr.bottom()), pos2(sr.center().x + arm, sr.bottom())),
+            (pos2(sr.left(), sr.center().y - arm), pos2(sr.left(), sr.center().y + arm)),
+            (pos2(sr.right(), sr.center().y - arm), pos2(sr.right(), sr.center().y + arm)),
+        ] {
+            p.line_segment([a, b], thick);
+        }
+    }
+
+    // ---------------------------------------------------------------- bars
+    p.rect_filled(top_r, 0.0, Color32::from_black_alpha(170));
+    p.rect_filled(bot_r, 0.0, Color32::from_black_alpha(170));
+    let out_w = (c.r.width() * psize.x).round() as u32;
+    let out_h = (c.r.height() * psize.y).round() as u32;
+    let mut cancel = false;
+    let inner = Rect::from_min_max(pos2(area.left() + left + 6.0, area.top() + top + 4.0), pos2(area.right() - right - 12.0, top_r.bottom() - 4.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+        if crate::icons::button(ui, crate::icons::Icon::Close).clicked() {
+            cancel = true;
+        }
+        ui.label(RichText::new("Crop").size(18.0).strong());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(RichText::new(format!("{out_w} × {out_h}")).size(14.0).color(DIM));
+        });
+    });
+    let rows = Rect::from_min_max(pos2(area.left() + left + 12.0, bot_r.top() + 8.0), pos2(area.right() - right - 12.0, area.bottom() - bottom - 6.0));
+    let mut set_ratio = None;
+    let mut reset = false;
+    let mut save = false;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rows).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for (k, name) in RATIOS.iter().enumerate() {
+                let on = c.ratio == k;
+                let b = egui::Button::new(RichText::new(*name).size(14.0)).fill(if on { ACCENT.linear_multiply(0.55) } else { RAISED }).min_size(vec2(62.0, 40.0));
+                if ui.add(b).clicked() {
+                    set_ratio = Some(k);
+                }
+            }
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui.add(egui::Button::new("Reset").min_size(vec2(110.0, 46.0))).clicked() {
+                reset = true;
+            }
+            let b = egui::Button::new(RichText::new("Save…").strong().color(Color32::WHITE)).fill(ACCENT).min_size(vec2(150.0, 46.0));
+            if ui.add(b).clicked() {
+                save = true;
+            }
+        });
+    });
+    if let Some(k) = set_ratio {
+        c.ratio = k;
+        if let Some(a) = c.aspect(psize.x, psize.y) {
+            // The biggest box of that shape, in the middle.
+            let (w, h) = if ir.width() / ir.height() > a { (ir.height() * a, ir.height()) } else { (ir.width(), ir.width() / a) };
+            c.r = to_parts(Rect::from_center_size(ir.center(), vec2(w, h)));
+        }
+    }
+    if reset {
+        *c = Crop::new(c.id);
+    }
+    if save {
+        c.asking = true;
+    }
+    if cancel {
+        v.crop = None;
+        return true;
+    }
+
+    // ---------------------------------------------------------------- save: new copy or replace
+    if c.asking {
+        let whole = c.r.width() > 0.999 && c.r.height() > 0.999;
+        let mut choice: Option<bool> = None;
+        let mut close = false;
+        let w = 400.0f32.min(ctx.content_rect().width() - 40.0);
+        let m = egui::Modal::new(egui::Id::new("crop_save")).show(&ctx, |ui| {
+            ui.set_width(w);
+            ui.label(RichText::new("Save the cropped picture").size(20.0).strong());
+            ui.label(RichText::new(format!("{out_w} × {out_h} pixels")).color(DIM));
+            if whole {
+                ui.label(RichText::new("The box still covers the whole picture: drag its corners in first.").color(DANGER));
+            }
+            ui.add_space(8.0);
+            let new_name = ops::crop_copy_path(item);
+            let b = egui::Button::new(RichText::new("Save as a new copy").color(Color32::WHITE)).fill(ACCENT).min_size(vec2(w - 16.0, 48.0));
+            if ui.add_enabled(!whole, b).clicked() {
+                choice = Some(false);
+            }
+            ui.label(RichText::new(format!("The original stays as it is. New file: {}", media::folder_name(&new_name))).color(DIM).size(13.5));
+            ui.add_space(8.0);
+            if ops::can_replace(item) {
+                let b = egui::Button::new(RichText::new("Replace the original").color(Color32::WHITE)).fill(DANGER).min_size(vec2(w - 16.0, 48.0));
+                if ui.add_enabled(!whole, b).clicked() {
+                    choice = Some(true);
+                }
+                ui.label(RichText::new("The original is overwritten with the cropped picture: there is no undo.").color(DIM).size(13.5));
+            } else {
+                ui.label(RichText::new("This kind of picture can only be saved as a new JPEG copy.").color(DIM).size(13.5));
+            }
+            ui.add_space(8.0);
+            if ui.add(egui::Button::new("Cancel").min_size(vec2(120.0, 44.0))).clicked() {
+                close = true;
+            }
+        });
+        if m.should_close() {
+            close = true;
+        }
+        if close {
+            c.asking = false;
+        }
+        if let Some(replace) = choice {
+            let r = c.parts();
+            v.crop = None;
+            ops::crop(app, item.clone(), r, replace);
+        }
+    }
+    true
+}
+
+/// Moves a corner, an edge or the whole box (screen points) to the finger at `p`, inside `ir`.
+fn drag_box(sr: Rect, ir: Rect, g: Grab, p: egui::Pos2, delta: Vec2, aspect: Option<f32>, min: f32) -> Rect {
+    let p = p.clamp(ir.min, ir.max);
+    match g {
+        Grab::Move => {
+            let mut d = delta;
+            d.x = d.x.clamp(ir.left() - sr.left(), ir.right() - sr.right());
+            d.y = d.y.clamp(ir.top() - sr.top(), ir.bottom() - sr.bottom());
+            sr.translate(d)
+        }
+        Grab::Corner(k) => {
+            // The opposite corner stays put.
+            let (ax, ay, sx, sy) = match k {
+                0 => (sr.right(), sr.bottom(), -1.0, -1.0),
+                1 => (sr.left(), sr.bottom(), 1.0, -1.0),
+                2 => (sr.left(), sr.top(), 1.0, 1.0),
+                _ => (sr.right(), sr.top(), -1.0, 1.0),
+            };
+            let room_x = if sx > 0.0 { ir.right() - ax } else { ax - ir.left() };
+            let room_y = if sy > 0.0 { ir.bottom() - ay } else { ay - ir.top() };
+            let dx = ((p.x - ax) * sx).max(0.0);
+            let dy = ((p.y - ay) * sy).max(0.0);
+            let (w, h) = match aspect {
+                Some(a) => {
+                    let w = dx.max(dy * a).max(min.max(min * a)).min(room_x).min(room_y * a);
+                    (w, w / a)
+                }
+                None => (dx.clamp(min.min(room_x), room_x.max(min.min(room_x))), dy.clamp(min.min(room_y), room_y.max(min.min(room_y)))),
+            };
+            Rect::from_two_pos(pos2(ax, ay), pos2(ax + w * sx, ay + h * sy))
+        }
+        Grab::Edge(k) => {
+            let mut r = sr;
+            match k {
+                0 => r.min.x = p.x.min(r.max.x - min),
+                1 => r.min.y = p.y.min(r.max.y - min),
+                2 => r.max.x = p.x.max(r.min.x + min),
+                _ => r.max.y = p.y.max(r.min.y + min),
+            }
+            r.intersect(ir)
+        }
+    }
 }

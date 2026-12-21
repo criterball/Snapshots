@@ -1,4 +1,4 @@
-//! Rename, copy, move, delete (permanent: there is no bin), rotate and info. File work runs on a
+//! Rename, copy, move, delete (permanent: there is no bin), rotate, crop and info. File work runs on a
 //! background thread with a progress bar, then the library is read again.
 
 use crate::media::{self, Item};
@@ -44,6 +44,8 @@ pub struct Job {
     pub p: Arc<Mutex<Progress>>,
     /// Pictures to drop from memory when done (rotated items).
     forget: Vec<i64>,
+    /// Said when it worked (else "<what>: n done").
+    done_msg: Option<String>,
 }
 
 /// A target path that doesn't exist yet: "name.jpg", else "name (1).jpg", "name (2).jpg", ...
@@ -80,7 +82,7 @@ fn start(app: &mut App, what: &str, items: Vec<Item>, forget: Vec<i64>, work: im
         }
         p2.lock().unwrap().finished = true;
     });
-    app.job = Some(Job { what: what.to_string(), p, forget });
+    app.job = Some(Job { what: what.to_string(), p, forget, done_msg: None });
 }
 
 pub fn poll_job(app: &mut App, ctx: &egui::Context) {
@@ -93,6 +95,7 @@ pub fn poll_job(app: &mut App, ctx: &egui::Context) {
         return;
     }
     let what = job.what.clone();
+    let done_msg = job.done_msg.clone();
     for id in job.forget.clone() {
         app.loader.forget(id);
     }
@@ -100,7 +103,9 @@ pub fn poll_job(app: &mut App, ctx: &egui::Context) {
     app.sel.clear();
     app.rescan();
     if errors.is_empty() {
-        if what != "Rotating" {
+        if let Some(m) = done_msg {
+            app.toast(ctx, m);
+        } else if what != "Rotating" {
             app.toast(ctx, format!("{what}: {done} done"));
         }
     } else {
@@ -115,6 +120,42 @@ pub fn rotate(app: &mut App, item: Item) {
     }
     let id = item.id;
     start(app, "Rotating", vec![item], vec![id], |it| plat::rotate(it, true));
+}
+
+/// Kinds a cropped picture can be written back as (others are saved as a new JPEG).
+pub fn can_replace(item: &Item) -> bool {
+    let e = item.name().rsplit('.').next().unwrap_or("").to_lowercase();
+    !item.video && matches!(e.as_str(), "jpg" | "jpeg" | "png" | "webp")
+}
+
+/// Where a cropped copy goes: "name (cropped).ext" beside the original (a free name).
+pub fn crop_copy_path(item: &Item) -> String {
+    let name = item.name();
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    let ext = if can_replace(item) { ext.to_string() } else { ".jpg".to_string() };
+    free_path(item.folder(), &format!("{stem} (cropped){ext}"))
+}
+
+/// Crops `item` to `r` (0..1 of the upright picture), as a new copy or over the original.
+pub fn crop(app: &mut App, item: Item, r: [f32; 4], replace: bool) {
+    if app.job.is_some() {
+        return;
+    }
+    let id = item.id;
+    let dst = if replace && can_replace(&item) { item.path.clone() } else { crop_copy_path(&item) };
+    let msg = if dst == item.path {
+        "Cropped: the original was replaced".to_string()
+    } else {
+        format!("Saved as \"{}\" beside the original", media::folder_name(&dst))
+    };
+    let forget = if dst == item.path { vec![id] } else { vec![] };
+    start(app, "Cropping", vec![item], forget, move |it| plat::crop(it, &dst, r));
+    if let Some(j) = &mut app.job {
+        j.done_msg = Some(msg);
+    }
 }
 
 fn items_of(app: &App, ids: &[i64]) -> Vec<Item> {

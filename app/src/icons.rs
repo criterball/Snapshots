@@ -12,6 +12,7 @@ pub enum Icon {
     Copy,
     Move,
     Rotate,
+    Crop,
     Delete,
     Info,
 }
@@ -75,6 +76,11 @@ pub fn paint(p: &Painter, icon: Icon, c: Pos2, s: f32, col: Color32) {
             let tip = end + Vec2::angled(a + std::f32::consts::FRAC_PI_2) * s * 0.02;
             p.line_segment([tip, tip + Vec2::angled(a - 0.4) * s * 0.22], st);
             p.line_segment([tip, tip + Vec2::angled(a + 2.0) * s * 0.22], st);
+        }
+        Icon::Crop => {
+            // Two overlapping corner brackets.
+            p.add(egui::Shape::line(vec![v(-0.24, -0.45), v(-0.24, 0.24), v(0.45, 0.24)], st));
+            p.add(egui::Shape::line(vec![v(-0.45, -0.24), v(0.24, -0.24), v(0.24, 0.45)], st));
         }
         Icon::Delete => {
             p.line_segment([v(-0.4, -0.28), v(0.4, -0.28)], st);
