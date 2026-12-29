@@ -132,14 +132,16 @@ pub fn fileops() -> String {
         (got.iter().zip(want).all(|(a, b)| (*a as i32 - b as i32).abs() < 40), got)
     };
     let white = [255, 255, 255];
-    let mut crop_check = |r: &mut Report, what: &str, orig: Option<Item>, replace: bool, size: (u32, u32), orient: u16, probes: &[(usize, usize, [u8; 3])]| {
+    let black = [0, 0, 0];
+    let turned_over = crate::adjust::Look { negative: true, ..Default::default() }.matrix();
+    let mut change_check = |r: &mut Report, negative: bool, what: &str, orig: Option<Item>, replace: bool, size: (u32, u32), orient: u16, probes: &[(usize, usize, [u8; 3])]| {
         let Some(orig) = orig else {
             r.check(what, false, "test picture missing".into());
             return;
         };
         let before = std::fs::metadata(&orig.path).map(|m| m.len()).unwrap_or(0);
-        let dst = if replace { orig.path.clone() } else { ops::crop_copy_path(&orig) };
-        let res = plat::crop(&orig, &dst, cut);
+        let dst = if replace { orig.path.clone() } else { ops::copy_path(&orig, if negative { "adjusted" } else { "cropped" }) };
+        let res = if negative { plat::adjust(&orig, &dst, turned_over) } else { plat::crop(&orig, &dst, cut) };
         let l = lib();
         let got = find(&l, &dst).cloned();
         let orig_ok = replace || std::fs::metadata(&orig.path).map(|m| m.len()).unwrap_or(0) == before;
@@ -182,14 +184,18 @@ pub fn fileops() -> String {
     };
     // t2 upright, 1200 x 800, 2 white bars (x < 200 below the dark top). Kept: x 120..840, y 160..720.
     let l = lib();
-    crop_check(&mut r, "crop t2.jpg as a new copy", find(&l, &t(2)).cloned(), false, (720, 560), 0, &[(40, 300, white), (400, 300, [60, 160, 80])]);
+    change_check(&mut r, false, "crop t2.jpg as a new copy", find(&l, &t(2)).cloned(), false, (720, 560), 0, &[(40, 300, white), (400, 300, [60, 160, 80])]);
     // t4 turned 180 by the rotate test: the stored picture's dark top is at the bottom as shown.
-    crop_check(&mut r, "crop t4.jpg (turned 180) over the original", find(&l, &t(4)).cloned(), true, (720, 560), 180, &[(700, 100, white), (100, 100, [220, 170, 40]), (100, 548, [20, 20, 20])]);
+    change_check(&mut r, false, "crop t4.jpg (turned 180) over the original", find(&l, &t(4)).cloned(), true, (720, 560), 180, &[(700, 100, white), (100, 100, [220, 170, 40]), (100, 548, [20, 20, 20])]);
     // t6 turned a quarter: shown 800 x 1200; kept x 80..560, y 240..1080 -> top part white, below teal.
     let res = plat::rotate(&item(&l, 6), true);
     let l = lib();
     r.check("rotate t6.jpg a quarter turn (for the crop)", res.is_ok(), format!("{res:?}"));
-    crop_check(&mut r, "crop t6.jpg (turned 90) as a new copy", find(&l, &t(6)).cloned(), false, (480, 840), 90, &[(240, 100, white), (240, 700, [40, 170, 170]), (470, 700, [40, 170, 170])]);
+    change_check(&mut r, false, "crop t6.jpg (turned 90) as a new copy", find(&l, &t(6)).cloned(), false, (480, 840), 90, &[(240, 100, white), (240, 700, [40, 170, 170]), (470, 700, [40, 170, 170])]);
+    // 11-12. Colours: a negative as a new copy, and of a turned photo over the original.
+    let l = lib();
+    change_check(&mut r, true, "negative of t2.jpg as a new copy", find(&l, &t(2)).cloned(), false, (1200, 800), 0, &[(40, 300, black), (400, 300, [195, 95, 175]), (600, 40, [235, 235, 235])]);
+    change_check(&mut r, true, "negative of t6.jpg (turned 90) over the original", find(&l, &t(6)).cloned(), true, (800, 1200), 90, &[(320, 340, black), (320, 940, [215, 85, 85])]);
 
     // Clean up: delete everything the test made, then the folders.
     let l = lib();

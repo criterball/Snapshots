@@ -9,6 +9,7 @@
 
 #![allow(deprecated)]
 
+pub mod adjust;
 pub mod drive;
 pub mod grid;
 pub mod icons;
@@ -85,6 +86,25 @@ pub struct App {
     awake_on: bool,
     pub started: Instant,
     autostarted: bool,
+    back_taps: BackTaps,
+}
+
+/// Back tapped three times quickly closes Snapshots (at most this many seconds between taps).
+const BACK_GAP: f64 = 1.5;
+
+#[derive(Default)]
+pub struct BackTaps {
+    n: u32,
+    last: f64,
+}
+
+impl BackTaps {
+    /// One more tap at `now` (seconds): how many there were in a row.
+    fn tap(&mut self, now: f64) -> u32 {
+        self.n = if self.n > 0 && now - self.last <= BACK_GAP { self.n + 1 } else { 1 };
+        self.last = now;
+        self.n
+    }
 }
 
 impl App {
@@ -122,6 +142,7 @@ impl App {
             awake_on: false,
             started: Instant::now(),
             autostarted: false,
+            back_taps: BackTaps::default(),
         };
         // The last library, at once; then a fresh look.
         if let Ok(t) = std::fs::read_to_string(plat::data_dir().join("index.tsv")) {
@@ -211,7 +232,27 @@ impl App {
         self.screen = s;
     }
 
-    /// Back (Android back button / Esc).
+    /// The Back button was tapped: goes back one step; the third quick tap closes Snapshots
+    /// (never while files are being changed).
+    pub fn back_tap(&mut self, ctx: &egui::Context) {
+        let at_home = self.screen == Screen::Home && self.dialog.is_none() && self.sel.is_empty() && self.sel_folders.is_empty();
+        let n = self.back_taps.tap(ctx.input(|i| i.time));
+        if n >= 3 {
+            if self.job.is_none() {
+                close();
+            }
+            self.toast(ctx, "Still saving: Snapshots can be closed in a moment");
+            return;
+        }
+        self.back();
+        if n == 2 {
+            self.toast(ctx, "Tap Back once more to close Snapshots");
+        } else if at_home {
+            self.toast(ctx, "Tap Back 2 more times to close Snapshots");
+        }
+    }
+
+    /// Back one step.
     pub fn back(&mut self) {
         if self.dialog.is_some() {
             self.dialog = None;
@@ -224,7 +265,7 @@ impl App {
         }
         match self.screen.clone() {
             Screen::Viewer => {
-                if self.viewer.as_mut().is_some_and(|v| v.crop_back()) {
+                if self.viewer.as_mut().is_some_and(|v| v.tool_back()) {
                     return;
                 }
                 if let Some(v) = self.viewer.take() {
@@ -352,8 +393,13 @@ impl eframe::App for App {
             }
         }
 
-        if ctx.input(|i| i.key_pressed(egui::Key::BrowserBack) || i.key_pressed(egui::Key::Escape)) {
-            self.back();
+        // Real taps only: a Back button held down repeats, and must not count as three.
+        let taps = ctx.input(|i| {
+            let back = |e: &&egui::Event| matches!(e, egui::Event::Key { key: egui::Key::BrowserBack | egui::Key::Escape, pressed: true, repeat: false, .. });
+            i.events.iter().filter(back).count()
+        });
+        for _ in 0..taps {
+            self.back_tap(&ctx);
         }
 
         let full_screen = matches!(self.screen, Screen::Show | Screen::Viewer);
@@ -600,6 +646,16 @@ pub fn power_off(app: &mut App) {
     std::process::exit(0);
 }
 
+/// Closes Snapshots (Back tapped three times).
+fn close() -> ! {
+    show::leave();
+    plat::keep_screen_on(false);
+    #[cfg(target_os = "android")]
+    exit_now();
+    #[cfg(not(target_os = "android"))]
+    std::process::exit(0);
+}
+
 /// Ends the process at once (Android: threads attached to the Java VM crash during normal teardown).
 #[cfg(target_os = "android")]
 pub fn exit_now() -> ! {
@@ -692,4 +748,17 @@ fn run_with(args: Vec<String>, base: eframe::NativeOptions) -> eframe::Result {
         ..base
     };
     eframe::run_native("Snapshots", options, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, s, shots)))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn three_quick_back_taps() {
+        let mut b = BackTaps::default();
+        assert_eq!([b.tap(10.0), b.tap(10.5), b.tap(11.0)], [1, 2, 3]);
+        let mut b = BackTaps::default();
+        assert_eq!([b.tap(10.0), b.tap(11.0), b.tap(14.0), b.tap(15.0)], [1, 2, 1, 2]);
+    }
 }

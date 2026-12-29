@@ -15,13 +15,16 @@ A quick photo and video viewer for Android, written in Rust (egui) with a small 
   optional clock; sleep timer (15 / 30 / 60 / 90 min) or a turn-off time, after which Snapshots
   closes and (if you allow it once) turns the screen off.
 - Keep-the-screen-awake setting: never / during photo frame and videos / always.
+- Tools: crop, and adjust colours (brightness, contrast, saturation, warmth, black & white, negative),
+  saved as a new copy or over the original.
+- Tap the Back button three times quickly to close Snapshots.
 - Basics: rotate (lossless, EXIF), rename, copy, move, share, set as wallpaper, info, delete.
 - Landscape tablet layout (tabs down the side).
 - No internet permission: nothing leaves the device.
 
 ## Install
 
-Download `Snapshots-0.1.0-arm64.apk` from Releases (arm64, Android 10 or newer). On first start, tap
+Download `Snapshots-0.1.3-arm64.apk` from Releases (arm64, Android 10 or newer). On first start, tap
 "Allow access" and switch on "Allow access to manage all files" (Android 11+).
 
 If you allowed "turn the screen off" (Android device admin, screen lock only), remove it in

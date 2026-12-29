@@ -329,7 +329,7 @@ public final class Bridge {
         }
     }
 
-    /** Tags carried from the original to a cropped picture (sizes are set fresh). */
+    /** Tags carried from the original to a changed picture (sizes are set fresh). */
     static final String[] KEEP_TAGS = {
         ExifInterface.TAG_ORIENTATION,
         ExifInterface.TAG_DATETIME, ExifInterface.TAG_DATETIME_ORIGINAL, ExifInterface.TAG_DATETIME_DIGITIZED,
@@ -360,7 +360,7 @@ public final class Bridge {
         String name = out.getName();
         int dot = name.lastIndexOf('.');
         String ext = dot > 0 ? name.substring(dot + 1).toLowerCase() : "";
-        File tmp = replace ? new File(in.getParentFile(), "." + name.substring(0, Math.max(dot, 0)) + ".cropping." + ext) : out;
+        File tmp = replace ? new File(in.getParentFile(), "." + name.substring(0, Math.max(dot, 0)) + ".changing." + ext) : out;
         Bitmap bm = null;
         try {
             if (!replace && out.exists()) return name + " is already there";
@@ -404,43 +404,9 @@ public final class Bridge {
                 bm = Bitmap.createBitmap(all, rr.left, rr.top, rr.width(), rr.height());
                 if (bm != all) all.recycle();
             }
-            Bitmap.CompressFormat fmt;
-            int q = 95;
-            if (ext.equals("png")) fmt = Bitmap.CompressFormat.PNG;
-            else if (ext.equals("webp")) fmt = Build.VERSION.SDK_INT >= 30 ? Bitmap.CompressFormat.WEBP_LOSSY : Bitmap.CompressFormat.WEBP;
-            else fmt = Bitmap.CompressFormat.JPEG;
-            File dir = tmp.getParentFile();
-            if (dir != null && !dir.isDirectory() && !dir.mkdirs()) return "Couldn't make the folder " + dir;
-            try (OutputStream os = new FileOutputStream(tmp)) {
-                if (!bm.compress(fmt, q, os)) throw new java.io.IOException("the picture couldn't be written");
-                os.flush();
-            }
-            int ow = bm.getWidth(), oh = bm.getHeight();
-            bm.recycle();
+            Bitmap done = bm;
             bm = null;
-            // Read it back before anything else happens: right size, or nothing changes.
-            BitmapFactory.Options chk = new BitmapFactory.Options();
-            chk.inJustDecodeBounds = true;
-            BitmapFactory.decodeFile(tmp.getPath(), chk);
-            if (chk.outWidth != ow || chk.outHeight != oh) {
-                tmp.delete();
-                return "The cropped picture didn't check out; nothing was changed";
-            }
-            copyTags(src, tmp.getPath(), ow, oh);
-            long mod = in.lastModified();
-            if (replace) {
-                // rename() swaps the new file in over the original in one step.
-                if (!tmp.renameTo(in)) {
-                    tmp.delete();
-                    return "Couldn't replace the original; it is unchanged";
-                }
-                // A second on, so the scanner sees the change and makes a new thumbnail.
-                in.setLastModified(mod + 1000);
-            } else {
-                out.setLastModified(mod);
-            }
-            scan(dst);
-            return "";
+            return write(done, in, out, tmp, ext, o);
         } catch (Throwable e) {
             if (bm != null) bm.recycle();
             tmp.delete();
@@ -448,7 +414,137 @@ public final class Bridge {
         }
     }
 
-    static void copyTags(String from, String to, int w, int h) {
+    /**
+     * Changes the colours of a photo by [m] (three rows of red, green, blue in and an offset) and
+     * writes it to [dst], with the same rules as crop(): the same path replaces the original.
+     * JPEG, PNG and WebP keep their pixels as stored, with the orientation tag; other kinds (HEIC)
+     * are read upright and saved as an upright JPEG. "" or an error.
+     */
+    public static String adjust(String src, String dst, float[] m) {
+        File in = new File(src), out = new File(dst);
+        boolean replace = src.equals(dst);
+        String name = out.getName();
+        int dot = name.lastIndexOf('.');
+        String ext = dot > 0 ? name.substring(dot + 1).toLowerCase() : "";
+        File tmp = replace ? new File(in.getParentFile(), "." + name.substring(0, Math.max(dot, 0)) + ".changing." + ext) : out;
+        if (!replace && out.exists()) return name + " is already there";
+        Bitmap bm = null;
+        try {
+            BitmapFactory.Options bo = new BitmapFactory.Options();
+            bo.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(src, bo);
+            String mime = String.valueOf(bo.outMimeType);
+            int o = ExifInterface.ORIENTATION_NORMAL;
+            // The preview is sRGB, so the picture is changed in sRGB too.
+            android.graphics.ColorSpace srgb = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB);
+            if (mime.equals("image/jpeg") || mime.equals("image/png") || mime.equals("image/webp")) {
+                try {
+                    o = new ExifInterface(src).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
+                } catch (Throwable ignored) {
+                }
+                bo = new BitmapFactory.Options();
+                bo.inMutable = true;
+                bo.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                bo.inPreferredColorSpace = srgb;
+                bm = BitmapFactory.decodeFile(src, bo);
+            } else {
+                bm = ImageDecoder.decodeBitmap(ImageDecoder.createSource(in), (d, info, s) -> {
+                    d.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                    d.setMutableRequired(true);
+                    d.setTargetColorSpace(srgb);
+                });
+            }
+            if (bm == null) return "This kind of picture can't be adjusted";
+            // An HDR photo's brightness map belongs to the old colours: leave it out.
+            if (Build.VERSION.SDK_INT >= 34) bm.setGainmap(null);
+            int w = bm.getWidth(), h = bm.getHeight(), step = 64;
+            int[] px = new int[w * Math.min(step, h)];
+            for (int y = 0; y < h; y += step) {
+                int n = Math.min(step, h - y);
+                bm.getPixels(px, 0, w, 0, y, w, n);
+                for (int i = 0; i < w * n; i++) {
+                    int c = px[i];
+                    float r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
+                    px[i] = (c & 0xff000000)
+                        | level(m[0] * r + m[1] * g + m[2] * b + m[3]) << 16
+                        | level(m[4] * r + m[5] * g + m[6] * b + m[7]) << 8
+                        | level(m[8] * r + m[9] * g + m[10] * b + m[11]);
+                }
+                bm.setPixels(px, 0, w, 0, y, w, n);
+            }
+            Bitmap done = bm;
+            bm = null;
+            return write(done, in, out, tmp, ext, o);
+        } catch (OutOfMemoryError e) {
+            if (bm != null) bm.recycle();
+            tmp.delete();
+            return "This picture is too big to adjust on this device";
+        } catch (Throwable e) {
+            if (bm != null) bm.recycle();
+            tmp.delete();
+            return "Adjusting failed: " + e.getMessage();
+        }
+    }
+
+    static int level(float v) {
+        return v <= 0 ? 0 : v >= 255 ? 255 : (int) (v + 0.5f);
+    }
+
+    /**
+     * Writes a changed picture (and recycles it): to [tmp] first, read back and checked, tags
+     * copied, then swapped in over the original when [out] is [in]. [o]: the orientation tag the
+     * pixels need. "" or an error; on an error the original is unchanged and [tmp] is gone.
+     */
+    static String write(Bitmap bm, File in, File out, File tmp, String ext, int o) throws Exception {
+        int ow = bm.getWidth(), oh = bm.getHeight();
+        try {
+            Bitmap.CompressFormat fmt;
+            if (ext.equals("png")) fmt = Bitmap.CompressFormat.PNG;
+            else if (ext.equals("webp")) fmt = Build.VERSION.SDK_INT >= 30 ? Bitmap.CompressFormat.WEBP_LOSSY : Bitmap.CompressFormat.WEBP;
+            else fmt = Bitmap.CompressFormat.JPEG;
+            File dir = tmp.getParentFile();
+            if (dir != null && !dir.isDirectory() && !dir.mkdirs()) return "Couldn't make the folder " + dir;
+            try (OutputStream os = new FileOutputStream(tmp)) {
+                if (!bm.compress(fmt, 95, os)) throw new java.io.IOException("the picture couldn't be written");
+                os.flush();
+            }
+        } finally {
+            bm.recycle();
+        }
+        // Read it back before anything else happens: right size, or nothing changes.
+        BitmapFactory.Options chk = new BitmapFactory.Options();
+        chk.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(tmp.getPath(), chk);
+        if (chk.outWidth != ow || chk.outHeight != oh) {
+            tmp.delete();
+            return "The new picture didn't check out; nothing was changed";
+        }
+        copyTags(in.getPath(), tmp.getPath(), ow, oh, o);
+        if (o != ExifInterface.ORIENTATION_NORMAL && o != ExifInterface.ORIENTATION_UNDEFINED) {
+            // Without its tag the picture would lie on its side.
+            int got = new ExifInterface(tmp.getPath()).getAttributeInt(ExifInterface.TAG_ORIENTATION, 0);
+            if (got != o) {
+                tmp.delete();
+                return "This turned picture can't be saved on this device; nothing was changed";
+            }
+        }
+        long mod = in.lastModified();
+        if (in.getPath().equals(out.getPath())) {
+            // rename() swaps the new file in over the original in one step.
+            if (!tmp.renameTo(in)) {
+                tmp.delete();
+                return "Couldn't replace the original; it is unchanged";
+            }
+            // A second on, so the scanner sees the change and makes a new thumbnail.
+            in.setLastModified(mod + 1000);
+        } else {
+            out.setLastModified(mod);
+        }
+        scan(out.getPath());
+        return "";
+    }
+
+    static void copyTags(String from, String to, int w, int h, int o) {
         try {
             ExifInterface a = new ExifInterface(from);
             ExifInterface z = new ExifInterface(to);
@@ -456,6 +552,7 @@ public final class Bridge {
                 String v = a.getAttribute(tag);
                 if (v != null) z.setAttribute(tag, v);
             }
+            z.setAttribute(ExifInterface.TAG_ORIENTATION, Integer.toString(o));
             z.setAttribute(ExifInterface.TAG_PIXEL_X_DIMENSION, Integer.toString(w));
             z.setAttribute(ExifInterface.TAG_PIXEL_Y_DIMENSION, Integer.toString(h));
             z.saveAttributes();

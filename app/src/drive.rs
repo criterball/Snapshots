@@ -3,6 +3,7 @@
 //! `metrics.txt`. On Android the arguments come from `shots-args.txt` in the app's data folder.
 //! No real touches or keys are used.
 
+use crate::adjust::Look;
 use crate::media::{Filter, View};
 use crate::ops::Dialog;
 use crate::{App, Screen, show};
@@ -61,6 +62,25 @@ fn crop_now(a: &mut App, replace: bool) {
     if let Some(sh) = a.shots.as_mut() {
         sh.log.push(log);
     }
+}
+
+/// Opens the colours screen on the picture shown.
+fn adjust_now(a: &mut App, ctx: &egui::Context, look: Look, asking: bool) {
+    a.dialog = None;
+    let Some(it) = a.viewer.as_ref().and_then(|v| v.current()).map(|n| a.item(n).clone()) else { return };
+    if let Some(v) = &mut a.viewer {
+        v.start_adjust(ctx, &it, look);
+        v.adjust.as_mut().unwrap().asking = asking;
+    }
+}
+
+/// Saves the picture shown as a negative.
+fn adjust_save(a: &mut App, replace: bool) {
+    let Some(it) = a.viewer.as_ref().and_then(|v| v.current()).map(|n| a.item(n).clone()) else { return };
+    if let Some(v) = &mut a.viewer {
+        v.adjust = None;
+    }
+    crate::ops::adjust(a, it, Look { negative: true, ..Default::default() }.matrix(), replace);
 }
 
 const STEPS: &[(&str, Setup)] = &[
@@ -125,11 +145,29 @@ const STEPS: &[(&str, Setup)] = &[
     // crop that copy again over itself.
     ("crop_do_copy", |a, _| crop_now(a, false)),
     ("crop_do_replace", |a, _| crop_now(a, true)),
+    ("viewer_tools", |a, _| {
+        a.dialog = None;
+        if let Some(v) = &mut a.viewer {
+            v.crop = None;
+            v.drive_zoom(1.0);
+            v.chrome = true;
+            v.tools = true;
+        }
+    }),
+    ("adjust", |a, ctx| adjust_now(a, ctx, Look { brightness: 10, contrast: 20, colour: 60, warmth: 35, ..Default::default() }, false)),
+    ("adjust_bw", |a, ctx| adjust_now(a, ctx, Look { bw: true, ..Default::default() }, false)),
+    ("adjust_negative", |a, ctx| adjust_now(a, ctx, Look { negative: true, ..Default::default() }, false)),
+    ("adjust_ask", |a, ctx| adjust_now(a, ctx, Look { bw: true, ..Default::default() }, true)),
+    // Only on request, like crop_do: a negative as a new copy, then over the picture itself.
+    ("adjust_do_copy", |a, _| adjust_save(a, false)),
+    ("adjust_do_replace", |a, _| adjust_save(a, true)),
     ("viewer_pinch_back", |a, _| {
         // Pinch in at full size and let go: back to the grid of the folder shown now.
         a.dialog = None;
         if let Some(v) = &mut a.viewer {
             v.crop = None;
+            v.adjust = None;
+            v.tools = false;
             v.drive_zoom(1.0);
             v.drive_pinch(0.6);
         }
@@ -184,6 +222,12 @@ const STEPS: &[(&str, Setup)] = &[
         show::start(a, ctx, None);
     }),
     ("slideshow_next", |_, _| {}),
+    ("back_twice", |a, ctx| {
+        a.show = None;
+        a.go(Screen::Home);
+        a.back_tap(ctx);
+        a.back_tap(ctx);
+    }),
     ("settings", |a, _| {
         a.show = None;
         a.go(Screen::Settings);
@@ -216,7 +260,7 @@ pub fn step(app: &mut App, ctx: &egui::Context) {
         let n = STEPS[sh.step].0;
         let skip = match &sh.only {
             Some(l) => !l.iter().any(|x| x == n),
-            None => n == "back_test" || n.starts_with("crop_do"),
+            None => n == "back_test" || n.contains("_do_"),
         };
         if !skip {
             break;
@@ -247,7 +291,8 @@ pub fn step(app: &mut App, ctx: &egui::Context) {
         "slideshow" => f >= 120,
         "slideshow_next" => f >= 420,
         "back_test" => app.started.elapsed().as_secs() >= 12 && f >= 60,
-        n if n.starts_with("crop_do") => (f >= 30 && app.job.is_none() && !app.scanning() && !app.loader.busy()) || f >= 600,
+        n if n.contains("_do_") => (f >= 30 && app.job.is_none() && !app.scanning() && !app.loader.busy()) || f >= 600,
+        n if n.starts_with("adjust") => (f >= 20 && app.viewer.as_ref().and_then(|v| v.adjust.as_ref()).is_none_or(|a| a.ready())) || f >= 360,
         _ => (f >= 20 && !app.loader.busy() && !app.scanning()) || f >= 360,
     };
     if !ready {

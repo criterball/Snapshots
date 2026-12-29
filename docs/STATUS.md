@@ -67,3 +67,18 @@
   Desktop driver: steps viewer_crop, crop_ask (screens); crop_do_copy / crop_do_replace change files,
   so they run only when named (use --root on a test folder). Tablet screens checked.
 - NOT yet tested: real-finger dragging on the tablet; a big (50 MP) photo on the slow TB-X606F; HEIC.
+
+## v0.1.3 (2026-12-29) — Tools menu, colours, Back x3 closes; released
+- Viewer: Crop button became Tools: Crop / Adjust colours / Black & white / Negative (the last two open the
+  same screen with that button on). Sliders: Brightness, Contrast, Saturation, Warmth; Reset; hold the
+  picture to see the original; Save... = new copy "name (adjusted).ext" or replace (same question as crop).
+- adjust.rs: everything is one colour matrix, applied to a 1280 px preview and by Bridge.adjust to the
+  full picture, in place. Saved in sRGB; an HDR photo loses its brightness map (gainmap).
+  Bridge.write is now the shared safe writer for crop and adjust; it refuses if the orientation tag is lost.
+- Back tapped 3 times (at most 1.5 s apart) closes the app; toasts say so; a held button doesn't count;
+  not while files are being changed.
+- Tested on the PC: 7 unit tests, screens in phone / tablet / sideways phone sizes, saving as copy + replace.
+- Tested on the TB-X606F (Android 10): fileops_test.sh 16/16 (also the reworked crop saving), the new
+  screens, Back x1 / x2 stay open and x3 closes (adb key events).
+- User tried it on the TB-X606F: works.
+- Open: Idea Tab Pro (Android 16), HEIC, 50 MP photos.

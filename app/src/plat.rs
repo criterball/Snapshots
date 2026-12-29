@@ -269,6 +269,28 @@ mod android {
         ok(res)
     }
 
+    /// Changes the colours of `item` by a matrix (adjust.rs) into `dst` (`dst == item.path`
+    /// replaces the original).
+    pub fn adjust(item: &Item, dst: &str, m: crate::adjust::Matrix) -> Result<(), String> {
+        let res = with_env(|env| {
+            let a = env.new_string(&item.path)?;
+            let b = env.new_string(dst)?;
+            let f = env.new_float_array(m.len() as i32)?;
+            env.set_float_array_region(&f, 0, &m)?;
+            let o = env
+                .call_static_method(
+                    bridge().unwrap(),
+                    "adjust",
+                    "(Ljava/lang/String;Ljava/lang/String;[F)Ljava/lang/String;",
+                    &[JValue::Object(&a), JValue::Object(&b), JValue::Object(&f)],
+                )?
+                .l()?;
+            Ok(String::from(env.get_string(&JString::from(o))?))
+        })
+        .unwrap_or_else(|| "The system refused".into());
+        ok(res)
+    }
+
     /// Closes the window and removes the task (before the process exits).
     pub fn close_window() {
         with_env(|env| {
@@ -500,9 +522,21 @@ mod desktop {
         if x1 < x0 + 2 || y1 < y0 + 2 {
             return Err("The cropped part is too small".into());
         }
-        let out = img.crop_imm(x0, y0, x1 - x0, y1 - y0);
+        write(img.crop_imm(x0, y0, x1 - x0, y1 - y0), dst, replace)
+    }
+    pub fn adjust(item: &Item, dst: &str, m: crate::adjust::Matrix) -> Result<(), String> {
+        let replace = dst == item.path;
+        if !replace && Path::new(dst).exists() {
+            return Err("Already there".into());
+        }
+        let img = image::ImageReader::open(&item.path).map_err(|e| e.to_string())?.with_guessed_format().map_err(|e| e.to_string())?.decode().map_err(|e| e.to_string())?;
+        let mut px = img.to_rgba8();
+        crate::adjust::apply(&m, &mut px);
+        write(px.into(), dst, replace)
+    }
+    fn write(out: image::DynamicImage, dst: &str, replace: bool) -> Result<(), String> {
         let ext = Path::new(dst).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let tmp = if replace { format!("{dst}.cropping.{ext}") } else { dst.to_string() };
+        let tmp = if replace { format!("{dst}.changing.{ext}") } else { dst.to_string() };
         let res = if ext == "jpg" || ext == "jpeg" { out.to_rgb8().save(&tmp) } else { out.save(&tmp) };
         if let Err(e) = res {
             let _ = std::fs::remove_file(&tmp);

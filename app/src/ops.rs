@@ -128,31 +128,44 @@ pub fn can_replace(item: &Item) -> bool {
     !item.video && matches!(e.as_str(), "jpg" | "jpeg" | "png" | "webp")
 }
 
-/// Where a cropped copy goes: "name (cropped).ext" beside the original (a free name).
-pub fn crop_copy_path(item: &Item) -> String {
+/// Where a changed copy goes: "name (cropped).ext" (or "adjusted") beside the original (a free name).
+pub fn copy_path(item: &Item, word: &str) -> String {
     let name = item.name();
     let (stem, ext) = match name.rfind('.') {
         Some(i) if i > 0 => (&name[..i], &name[i..]),
         _ => (name, ""),
     };
     let ext = if can_replace(item) { ext.to_string() } else { ".jpg".to_string() };
-    free_path(item.folder(), &format!("{stem} (cropped){ext}"))
+    free_path(item.folder(), &format!("{stem} ({word}){ext}"))
+}
+
+pub fn crop_copy_path(item: &Item) -> String {
+    copy_path(item, "cropped")
 }
 
 /// Crops `item` to `r` (0..1 of the upright picture), as a new copy or over the original.
 pub fn crop(app: &mut App, item: Item, r: [f32; 4], replace: bool) {
+    change(app, item, "Cropping", "cropped", replace, move |it, dst| plat::crop(it, dst, r));
+}
+
+/// Changes the colours of `item` by a colour matrix, as a new copy or over the original.
+pub fn adjust(app: &mut App, item: Item, m: crate::adjust::Matrix, replace: bool) {
+    change(app, item, "Adjusting", "adjusted", replace, move |it, dst| plat::adjust(it, dst, m));
+}
+
+fn change(app: &mut App, item: Item, what: &str, word: &str, replace: bool, work: impl Fn(&Item, &str) -> Result<(), String> + Send + 'static) {
     if app.job.is_some() {
         return;
     }
     let id = item.id;
-    let dst = if replace && can_replace(&item) { item.path.clone() } else { crop_copy_path(&item) };
+    let dst = if replace && can_replace(&item) { item.path.clone() } else { copy_path(&item, word) };
     let msg = if dst == item.path {
-        "Cropped: the original was replaced".to_string()
+        format!("The original was replaced with the {word} picture")
     } else {
         format!("Saved as \"{}\" beside the original", media::folder_name(&dst))
     };
     let forget = if dst == item.path { vec![id] } else { vec![] };
-    start(app, "Cropping", vec![item], forget, move |it| plat::crop(it, &dst, r));
+    start(app, what, vec![item], forget, move |it| work(it, &dst));
     if let Some(j) = &mut app.job {
         j.done_msg = Some(msg);
     }

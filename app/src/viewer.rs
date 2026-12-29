@@ -1,8 +1,10 @@
 //! Full-screen viewer. Swipe left / right: next / previous. Swipe up / down: next / previous
 //! folder (or year; in the Timeline, month). Pinch or double-tap to zoom; pinch in at normal size
-//! to go back to the grid (folder, year or Timeline). Tap: show or hide the buttons. Crop: drag the corners, edges or the
+//! to go back to the grid (folder, year or Timeline). Tap: show or hide the buttons. Tools: crop and
+//! colours (adjust.rs). Crop: drag the corners, edges or the
 //! middle of the box, then save as a new copy or over the original. Videos start at once (first frame shown while the player gets ready).
 
+use crate::adjust::{self, Adjust, Look};
 use crate::loader::Kind;
 use crate::media::{self, Group, Item, View};
 use crate::video::Video;
@@ -35,6 +37,10 @@ pub struct Viewer {
     last_t: f64,
     /// Cropping the picture shown (the normal swipes and buttons are off meanwhile).
     pub crop: Option<Crop>,
+    /// Adjusting its colours (the same).
+    pub adjust: Option<Adjust>,
+    /// The Tools menu is open (above the buttons).
+    pub tools: bool,
 }
 
 /// The crop box, as parts (0..1) of the upright picture.
@@ -106,6 +112,8 @@ impl Viewer {
             screen_on: false,
             last_t: 0.0,
             crop: None,
+            adjust: None,
+            tools: false,
         };
         v.flatten();
         v
@@ -275,8 +283,25 @@ impl Viewer {
         self.reset_zoom();
         self.crop = Some(c);
     }
-    /// Back while cropping: closes the question, else stops cropping. False if not cropping.
-    pub fn crop_back(&mut self) -> bool {
+    /// Starts adjusting the picture shown.
+    pub fn start_adjust(&mut self, ctx: &egui::Context, item: &Item, look: Look) {
+        self.reset_zoom();
+        self.chrome = false;
+        self.tools = false;
+        self.crop = None;
+        self.adjust = Some(Adjust::new(ctx, item, look));
+    }
+    /// Back while a tool is in use: closes the question, else the tool or the Tools menu.
+    /// False if there was none.
+    pub fn tool_back(&mut self) -> bool {
+        if self.tools {
+            self.tools = false;
+            return true;
+        }
+        if let Some(a) = &mut self.adjust {
+            if a.asking { a.asking = false } else { self.adjust = None }
+            return true;
+        }
         match &mut self.crop {
             Some(c) if c.asking => c.asking = false,
             Some(_) => self.crop = None,
@@ -298,7 +323,7 @@ const PINCH_MIN: f32 = 0.45;
 const PINCH_CLOSE: f32 = 0.85;
 
 /// Where a picture of `size` goes inside `area` at `zoom`.
-fn fit(size: Vec2, area: Rect, zoom: f32, center: egui::Pos2) -> Rect {
+pub fn fit(size: Vec2, area: Rect, zoom: f32, center: egui::Pos2) -> Rect {
     if size.x <= 0.0 || size.y <= 0.0 {
         return Rect::from_center_size(center, area.size() * 0.5);
     }
@@ -307,7 +332,7 @@ fn fit(size: Vec2, area: Rect, zoom: f32, center: egui::Pos2) -> Rect {
 }
 
 /// The best picture of `item` there is right now (screen size, else the thumbnail), asking for more.
-fn best(app: &mut App, item: &Item, zoom: f32) -> Option<(egui::TextureId, Vec2)> {
+pub fn best(app: &mut App, item: &Item, zoom: f32) -> Option<(egui::TextureId, Vec2)> {
     if zoom > 1.4 && !item.video {
         if let Some(t) = app.loader.get(item, Kind::Big) {
             return Some((t.id(), t.size_vec2()));
@@ -375,6 +400,15 @@ fn body(app: &mut App, ui: &mut egui::Ui, v: &mut Viewer) -> bool {
     }
     if v.crop.is_some() {
         return crop_screen(app, ui, v, &item, area);
+    }
+    if v.adjust.as_ref().is_some_and(|a| a.id != item.id || item.video) {
+        v.adjust = None;
+    }
+    if v.adjust.is_some() {
+        return adjust::screen(app, ui, v, &item, area);
+    }
+    if !v.chrome || item.video {
+        v.tools = false;
     }
 
     // ---------------------------------------------------------------- input
@@ -618,7 +652,7 @@ fn body(app: &mut App, ui: &mut egui::Ui, v: &mut Viewer) -> bool {
     keep
 }
 
-fn pill(ui: &egui::Ui, at: egui::Pos2, text: &str) {
+pub fn pill(ui: &egui::Ui, at: egui::Pos2, text: &str) {
     let p = ui.painter();
     let g = p.layout_no_wrap(text.to_string(), egui::FontId::proportional(16.0), Color32::WHITE);
     let r = Rect::from_center_size(at, g.size() + vec2(30.0, 16.0));
@@ -715,7 +749,7 @@ fn chrome(app: &mut App, ui: &mut egui::Ui, v: &mut Viewer, item: &Item, area: R
     let mut acts: Vec<(Icon, &str, u8)> = Vec::new();
     if !item.video {
         acts.push((Icon::Rotate, "Rotate", 0));
-        acts.push((Icon::Crop, "Crop", 7));
+        acts.push((Icon::Tools, "Tools", 7));
     }
     acts.extend([
         (Icon::Share, "Share", 1),
@@ -727,10 +761,13 @@ fn chrome(app: &mut App, ui: &mut egui::Ui, v: &mut Viewer, item: &Item, area: R
     ]);
     let bw = (row.width() / acts.len() as f32).min(96.0);
     let x0 = row.center().x - bw * acts.len() as f32 / 2.0;
+    if v.tools {
+        tools_menu(ui, v, item, pos2((x0 + bw * 1.5).max(row.left() + 124.0), row.top() - 10.0));
+    }
     for (k, (glyph, label, code)) in acts.iter().enumerate() {
         let r = Rect::from_min_size(pos2(x0 + k as f32 * bw, row.top()), vec2(bw, row.height()));
         let resp = ui.interact(r, ui.scope_id().with(("act", *code)), Sense::click());
-        let col = if *code == 5 { DANGER } else if resp.is_pointer_button_down_on() { ACCENT } else { Color32::WHITE };
+        let col = if *code == 5 { DANGER } else if resp.is_pointer_button_down_on() || (*code == 7 && v.tools) { ACCENT } else { Color32::WHITE };
         let p = ui.painter();
         crate::icons::paint(p, *glyph, r.center() - vec2(0.0, 12.0), 26.0, col);
         p.text(r.center() + vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, *label, egui::FontId::proportional(12.5), col);
@@ -743,16 +780,37 @@ fn chrome(app: &mut App, ui: &mut egui::Ui, v: &mut Viewer, item: &Item, area: R
                 3 => app.dialog = Some(ops::Dialog::dest(ids, false)),
                 4 => app.dialog = Some(ops::Dialog::dest(ids, true)),
                 5 => app.dialog = Some(ops::Dialog::delete(ids)),
-                7 => {
-                    v.reset_zoom();
-                    v.chrome = false;
-                    v.crop = Some(Crop::new(item.id));
-                }
+                7 => v.tools = !v.tools,
                 _ => app.dialog = Some(ops::Dialog::Info(item.id)),
             }
         }
     }
     true
+}
+
+/// The Tools menu, its bottom middle at `at`.
+fn tools_menu(ui: &egui::Ui, v: &mut Viewer, item: &Item, at: egui::Pos2) {
+    let ctx = ui.ctx().clone();
+    egui::Area::new(egui::Id::new("tools_menu")).order(egui::Order::Foreground).fixed_pos(at).pivot(egui::Align2::CENTER_BOTTOM).show(&ctx, |ui| {
+        egui::Frame::new().fill(crate::SURFACE).corner_radius(14.0).inner_margin(8.0).show(ui, |ui| {
+            let mut entry = |name: &str| ui.add(egui::Button::new(RichText::new(name).size(16.0)).min_size(vec2(220.0, 48.0))).clicked();
+            if entry("Crop") {
+                v.reset_zoom();
+                v.chrome = false;
+                v.tools = false;
+                v.crop = Some(Crop::new(item.id));
+            }
+            if entry("Adjust colours") {
+                v.start_adjust(&ctx, item, Look::default());
+            }
+            if entry("Black & white") {
+                v.start_adjust(&ctx, item, Look { bw: true, ..Default::default() });
+            }
+            if entry("Negative") {
+                v.start_adjust(&ctx, item, Look { negative: true, ..Default::default() });
+            }
+        });
+    });
 }
 
 // ==================================================================== crop
@@ -919,51 +977,74 @@ fn crop_screen(app: &mut App, ui: &mut egui::Ui, v: &mut Viewer, item: &Item, ar
     // ---------------------------------------------------------------- save: new copy or replace
     if c.asking {
         let whole = c.r.width() > 0.999 && c.r.height() > 0.999;
-        let mut choice: Option<bool> = None;
-        let mut close = false;
-        let w = 400.0f32.min(ctx.content_rect().width() - 40.0);
-        let m = egui::Modal::new(egui::Id::new("crop_save")).show(&ctx, |ui| {
-            ui.set_width(w);
-            ui.label(RichText::new("Save the cropped picture").size(20.0).strong());
-            ui.label(RichText::new(format!("{out_w} × {out_h} pixels")).color(DIM));
-            if whole {
-                ui.label(RichText::new("The box still covers the whole picture: drag its corners in first.").color(DANGER));
+        let size = format!("{out_w} × {out_h} pixels");
+        let warn = whole.then_some("The box still covers the whole picture: drag its corners in first.");
+        match save_question(&ctx, item, SaveAsk { title: "Save the cropped picture", sub: &size, warn, word: "cropped" }) {
+            Some(Some(replace)) => {
+                let r = c.parts();
+                v.crop = None;
+                ops::crop(app, item.clone(), r, replace);
             }
-            ui.add_space(8.0);
-            let new_name = ops::crop_copy_path(item);
-            let b = egui::Button::new(RichText::new("Save as a new copy").color(Color32::WHITE)).fill(ACCENT).min_size(vec2(w - 16.0, 48.0));
-            if ui.add_enabled(!whole, b).clicked() {
-                choice = Some(false);
-            }
-            ui.label(RichText::new(format!("The original stays as it is. New file: {}", media::folder_name(&new_name))).color(DIM).size(13.5));
-            ui.add_space(8.0);
-            if ops::can_replace(item) {
-                let b = egui::Button::new(RichText::new("Replace the original").color(Color32::WHITE)).fill(DANGER).min_size(vec2(w - 16.0, 48.0));
-                if ui.add_enabled(!whole, b).clicked() {
-                    choice = Some(true);
-                }
-                ui.label(RichText::new("The original is overwritten with the cropped picture: there is no undo.").color(DIM).size(13.5));
-            } else {
-                ui.label(RichText::new("This kind of picture can only be saved as a new JPEG copy.").color(DIM).size(13.5));
-            }
-            ui.add_space(8.0);
-            if ui.add(egui::Button::new("Cancel").min_size(vec2(120.0, 44.0))).clicked() {
-                close = true;
-            }
-        });
-        if m.should_close() {
-            close = true;
-        }
-        if close {
-            c.asking = false;
-        }
-        if let Some(replace) = choice {
-            let r = c.parts();
-            v.crop = None;
-            ops::crop(app, item.clone(), r, replace);
+            Some(None) => c.asking = false,
+            None => {}
         }
     }
     true
+}
+
+/// What the save question says.
+pub struct SaveAsk<'a> {
+    pub title: &'a str,
+    pub sub: &'a str,
+    /// Why it can't be saved yet (the save buttons are off).
+    pub warn: Option<&'a str>,
+    /// "cropped" / "adjusted": in the text and the new file's name.
+    pub word: &'a str,
+}
+
+/// Asks: save as a new copy, or replace the original. None while it is open, Some(None) when
+/// cancelled, Some(Some(replace)) when chosen.
+pub fn save_question(ctx: &egui::Context, item: &Item, ask: SaveAsk) -> Option<Option<bool>> {
+    let mut choice: Option<bool> = None;
+    let mut close = false;
+    let ok = ask.warn.is_none();
+    let w = 400.0f32.min(ctx.content_rect().width() - 40.0);
+    let m = egui::Modal::new(egui::Id::new("save_question")).show(ctx, |ui| {
+        ui.set_width(w);
+        ui.label(RichText::new(ask.title).size(20.0).strong());
+        ui.add(egui::Label::new(RichText::new(ask.sub).color(DIM)).truncate());
+        if let Some(t) = ask.warn {
+            ui.label(RichText::new(t).color(DANGER));
+        }
+        ui.add_space(8.0);
+        let new_name = ops::copy_path(item, ask.word);
+        let b = egui::Button::new(RichText::new("Save as a new copy").color(Color32::WHITE)).fill(ACCENT).min_size(vec2(w - 16.0, 48.0));
+        if ui.add_enabled(ok, b).clicked() {
+            choice = Some(false);
+        }
+        ui.label(RichText::new(format!("The original stays as it is. New file: {}", media::folder_name(&new_name))).color(DIM).size(13.5));
+        ui.add_space(8.0);
+        if ops::can_replace(item) {
+            let b = egui::Button::new(RichText::new("Replace the original").color(Color32::WHITE)).fill(DANGER).min_size(vec2(w - 16.0, 48.0));
+            if ui.add_enabled(ok, b).clicked() {
+                choice = Some(true);
+            }
+            ui.label(RichText::new(format!("The original is overwritten with the {} picture: there is no undo.", ask.word)).color(DIM).size(13.5));
+        } else {
+            ui.label(RichText::new("This kind of picture can only be saved as a new JPEG copy.").color(DIM).size(13.5));
+        }
+        ui.add_space(8.0);
+        if ui.add(egui::Button::new("Cancel").min_size(vec2(120.0, 44.0))).clicked() {
+            close = true;
+        }
+    });
+    if choice.is_some() {
+        Some(choice)
+    } else if close || m.should_close() {
+        Some(None)
+    } else {
+        None
+    }
 }
 
 /// Moves a corner, an edge or the whole box (screen points) to the finger at `p`, inside `ir`.
